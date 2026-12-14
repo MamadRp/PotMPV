@@ -21,7 +21,7 @@ use winit::event::{
 };
 use winit::event_loop::{ControlFlow, EventLoopBuilder, EventLoopProxy};
 use winit::platform::x11::EventLoopBuilderExtX11;
-use winit::window::{Fullscreen, ResizeDirection, Window, WindowBuilder, WindowLevel};
+use winit::window::{CursorIcon, Fullscreen, ResizeDirection, Window, WindowBuilder, WindowLevel};
 
 use crate::bindings::Key;
 use crate::sink::{FrameSink, PresentedFrame};
@@ -464,6 +464,7 @@ fn run_window_thread(
     let window = match WindowBuilder::new()
         .with_title(&title)
         .with_inner_size(LogicalSize::new(width as f64, height as f64))
+        .with_min_inner_size(LogicalSize::new(480.0, 320.0))
         .with_resizable(true)
         .with_decorations(decorations)
         .build(&event_loop)
@@ -603,6 +604,22 @@ fn run_window_thread(
                 WindowEvent::CursorMoved { position, .. } => {
                     if let Ok(mut cursor) = shared.cursor.lock() {
                         *cursor = (position.x, position.y);
+                    }
+                    // Resize cursors on the borderless edges/corners.
+                    if !app.fullscreen {
+                        let size = app.window.inner_size();
+                        let (w, h) = (size.width as f64, size.height as f64);
+                        let m = 8.0;
+                        let (l, r) = (position.x < m, position.x >= w - m);
+                        let (t, b) = (position.y < m, position.y >= h - m);
+                        let icon = match (l, r, t, b) {
+                            (true, _, true, _) | (_, true, _, true) => CursorIcon::NwseResize,
+                            (_, true, true, _) | (true, _, _, true) => CursorIcon::NeswResize,
+                            (true, ..) | (_, true, ..) => CursorIcon::EwResize,
+                            (_, _, true, _) | (_, _, _, true) => CursorIcon::NsResize,
+                            _ => CursorIcon::Default,
+                        };
+                        app.window.set_cursor_icon(icon);
                     }
                     shared.push_mouse(position.x, position.y, MouseKind::Move);
                 }

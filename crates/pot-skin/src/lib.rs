@@ -758,6 +758,13 @@ enum HitAction {
 }
 
 #[derive(Debug, Clone)]
+pub struct SkinButton {
+    pub cmd: String,
+    pub rect: Rect,
+    pub hovered: bool,
+}
+
+#[derive(Debug, Clone)]
 struct HitRegion {
     rect: Rect,
     action: HitAction,
@@ -906,6 +913,22 @@ impl SkinRenderer {
     /// Live text slots declared by the skin (time, codec, channels).
     pub fn labels(&self) -> &[SkinLabel] {
         &self.labels
+    }
+
+    /// Command buttons with their on-screen rectangles, for vector
+    /// icon overlays that stay sharp at any DPI.
+    pub fn buttons(&self) -> Vec<SkinButton> {
+        self.hits
+            .iter()
+            .filter_map(|hit| match &hit.action {
+                HitAction::Command(cmd) => Some(SkinButton {
+                    cmd: cmd.clone(),
+                    rect: hit.rect,
+                    hovered: self.hover.map_or(false, |(x, y)| hit.rect.contains(x, y)),
+                }),
+                _ => None,
+            })
+            .collect()
     }
 
     pub fn size(&self) -> (u32, u32) {

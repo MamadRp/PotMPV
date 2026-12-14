@@ -2364,7 +2364,7 @@ fn resize_edge(x: f64, y: f64, width: usize, height: usize) -> Option<pot_gui::w
     if w < 48.0 || h < 48.0 {
         return None;
     }
-    let m = 5.0;
+    let m = 8.0;
     let left = x < m;
     let right = x >= w - m;
     let top = y < m;

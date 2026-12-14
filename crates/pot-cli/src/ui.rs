@@ -401,6 +401,7 @@ impl Ui {
             if duration_ms == 0 && self.title.is_empty() {
                 draw_center_logo(frame, width as usize, height as usize, layout.video());
             }
+            draw_window_frame(frame, width as usize, height as usize);
             return;
         };
         let w = width as usize;
@@ -426,7 +427,7 @@ impl Ui {
                 Rect {
                     x: 0,
                     y: 0,
-                    w: (w as i32 - 175).max(220) as u32,
+                    w: (w as i32 - 122).max(220) as u32,
                     h: bar_h as u32,
                 },
                 bg,
@@ -435,11 +436,12 @@ impl Ui {
             draw_ttf(frame, w, h, 15, 0, bar_h, "PotMPV", px, 0x00dcdcdc, true);
             let tx = 15 + measure_text("PotMPV", px) as i32 + 8;
             let ty = bar_h / 2 - 2;
-            fill_polygon(
+            fill_polygon_aa(
                 frame,
                 w,
                 h,
                 &[(0.0, 0.0), (9.0, 0.0), (4.5, 6.0)],
+                None,
                 tx as f32,
                 ty as f32,
                 1.0,
@@ -462,9 +464,9 @@ impl Ui {
                 w,
                 h,
                 Rect {
-                    x: w as i32 - 175,
+                    x: w as i32 - 122,
                     y: 0,
-                    w: 42,
+                    w: 25,
                     h: bar_h as u32,
                 },
                 bg,
@@ -474,7 +476,7 @@ impl Ui {
                 w,
                 h,
                 Rect {
-                    x: w as i32 - 175,
+                    x: w as i32 - 122,
                     y: 4,
                     w: 1,
                     h: (bar_h - 8) as u32,
@@ -574,6 +576,8 @@ impl Ui {
         if duration_ms == 0 && self.title.is_empty() {
             draw_center_logo(frame, w, h, skin.video_rect());
         }
+        draw_vector_icons(frame, w, h, skin);
+        draw_window_frame(frame, w, h);
     }
 
     fn compose_native(
@@ -693,69 +697,70 @@ fn draw_center_logo(frame: &mut [u32], w: usize, h: usize, video: Rect) {
     if video.w < 260 || video.h < 160 {
         return;
     }
-    // Subtle grey mark + wordmark side by side, like the original's
-    // quiet empty-state proportions. Design box 240x380: P on top,
-    // M underneath sharing the stem, triangle inside the P bowl.
-    fill_rect(frame, w, h, video, 0x0020_2020);
-    let mark_h = 108.0f32;
+    // Our own sexy empty-state background (like the banner): near-black
+    // with a soft radial glow behind the mark, edge to edge — no black
+    // side margins. Covers the video rect plus the skin's side insets.
+    let x0 = 0i32;
+    let y0 = video.y;
+    let x1 = w as i32;
+    let y1 = (video.y + video.h as i32 + 10).min(h as i32);
+    let cx = w as f32 / 2.0;
+    let cy = video.y as f32 + video.h as f32 / 2.0;
+    let glow_r = (video.w as f32 * 0.55).max(300.0);
+    for y in y0..y1 {
+        for x in x0..x1 {
+            let dx = (x as f32 - cx) / glow_r;
+            let dy = (y as f32 - cy) / (glow_r * 0.72);
+            let d = (dx * dx + dy * dy).sqrt();
+            let glow = (1.0 - d).clamp(0.0, 1.0);
+            let glow = glow * glow * (3.0 - 2.0 * glow);
+            let vig = 1.0 - 0.35 * d.clamp(0.0, 1.0);
+            let r = ((13.0 + 26.0 * glow) * vig) as u32;
+            let g = ((12.0 + 21.0 * glow) * vig) as u32;
+            let b = ((16.0 + 30.0 * glow) * vig) as u32;
+            frame[y as usize * w + x as usize] = (r << 16) | (g << 8) | b;
+        }
+    }
+    // Mark scales with the window (vector shapes, supersampled), so it
+    // stays crisp from a small window to a 4K monitor.
+    let mark_h = (video.h as f32 * 0.17).clamp(96.0, 240.0);
     let k = mark_h / 380.0;
     let mark_w = 240.0 * k;
-    let px = 44.0f32;
+    let px = (mark_h * 0.42).clamp(38.0, 96.0);
     let tw = measure_text("PotMPV", px) as f32;
-    let gap = 18.0f32;
+    let gap = mark_h * 0.18;
     let total = mark_w + gap + tw;
-    let cx = video.x as f32 + video.w as f32 / 2.0;
-    let cy = video.y as f32 + video.h as f32 / 2.0;
-    let x0 = cx - total / 2.0;
-    let y0 = cy - mark_h / 2.0;
-    const GREY: u32 = 0x003f_3f3f;
-    const TRI_C: u32 = 0x008a_6d1f;
+    let mx = cx - total / 2.0;
+    let my = cy - mark_h / 2.0;
+    const GREY: u32 = 0x0046_464c;
+    const TRI_C: u32 = 0x00a8_821f;
     const M_POLY: [(f32, f32); 12] = [
         (0.0, 380.0),
-        (0.0, 190.0),
-        (55.0, 190.0),
-        (120.0, 290.0),
-        (185.0, 190.0),
-        (240.0, 190.0),
+        (0.0, 168.0),
+        (55.0, 168.0),
+        (120.0, 278.0),
+        (185.0, 168.0),
+        (240.0, 168.0),
         (240.0, 380.0),
         (185.0, 380.0),
-        (185.0, 270.0),
-        (120.0, 350.0),
-        (55.0, 270.0),
+        (185.0, 262.0),
+        (120.0, 345.0),
+        (55.0, 262.0),
         (55.0, 380.0),
     ];
-    const P_OUT: [(f32, f32); 10] = [
-        (0.0, 0.0),
-        (150.0, 0.0),
-        (195.0, 12.0),
-        (228.0, 42.0),
-        (240.0, 90.0),
-        (228.0, 138.0),
-        (195.0, 168.0),
-        (150.0, 180.0),
-        (0.0, 180.0),
-        (0.0, 0.0),
-    ];
-    const P_IN: [(f32, f32); 8] = [
-        (55.0, 50.0),
-        (140.0, 50.0),
-        (172.0, 64.0),
-        (188.0, 90.0),
-        (172.0, 116.0),
-        (140.0, 130.0),
-        (55.0, 130.0),
-        (55.0, 50.0),
-    ];
-    const TRI: [(f32, f32); 3] = [(76.0, 66.0), (76.0, 114.0), (132.0, 90.0)];
-    fill_polygon(frame, w, h, &M_POLY, x0, y0, k, GREY);
-    fill_polygon(frame, w, h, &P_OUT, x0, y0, k, GREY);
-    fill_polygon(frame, w, h, &P_IN, x0, y0, k, 0x0020_2020);
-    fill_polygon(frame, w, h, &TRI, x0, y0, k, TRI_C);
+    // P bowl as smooth curve points (cubic-ish sampled), not a polygon
+    // approximation with visible facets.
+    let p_out = p_bowl(0.0, 0.0, 235.0, 205.0, 55.0);
+    let p_in = p_bowl(55.0, 52.0, 182.0, 153.0, 55.0);
+    const TRI: [(f32, f32); 3] = [(76.0, 68.0), (76.0, 138.0), (148.0, 103.0)];
+    fill_polygon_aa(frame, w, h, &M_POLY, None, mx, my, k, GREY);
+    fill_polygon_aa(frame, w, h, &p_out, Some(&p_in), mx, my, k, GREY);
+    fill_polygon_aa(frame, w, h, &TRI, None, mx, my, k, TRI_C);
     draw_ttf(
         frame,
         w,
         h,
-        (x0 + mark_w + gap) as i32,
+        (mx + mark_w + gap) as i32,
         (cy - px * 0.72) as i32,
         (px * 1.5) as i32,
         "PotMPV",
@@ -765,50 +770,276 @@ fn draw_center_logo(frame: &mut [u32], w: usize, h: usize, video: Rect) {
     );
 }
 
-/// Scanline polygon fill in design-box coordinates.
-fn fill_polygon(
+/// Smooth P-bowl outline in design coordinates: straight stem/top/bottom
+/// with a sampled cubic curve on the right side.
+fn p_bowl(x: f32, y: f32, right: f32, bottom: f32, stem: f32) -> Vec<(f32, f32)> {
+    let mut pts = vec![(x, y), (right - 78.0, y)];
+    // Cubic from (right-78,y) to (right-78,bottom), control points bulging right.
+    let (ax, ay) = (right - 78.0, y);
+    let (bx, by) = (right - 78.0, bottom);
+    let (c1x, c1y) = (right + 6.0, y + 4.0);
+    let (c2x, c2y) = (right + 6.0, bottom - 4.0);
+    for i in 1..=24 {
+        let t = i as f32 / 24.0;
+        let mt = 1.0 - t;
+        let px =
+            mt * mt * mt * ax + 3.0 * mt * mt * t * c1x + 3.0 * mt * t * t * c2x + t * t * t * bx;
+        let py =
+            mt * mt * mt * ay + 3.0 * mt * mt * t * c1y + 3.0 * mt * t * t * c2y + t * t * t * by;
+        pts.push((px.min(right), py));
+    }
+    pts.push((x, bottom));
+    let _ = stem;
+    pts
+}
+
+fn point_in_poly(poly: &[(f32, f32)], x: f32, y: f32) -> bool {
+    let mut inside = false;
+    let mut j = poly.len() - 1;
+    for i in 0..poly.len() {
+        let (xi, yi) = poly[i];
+        let (xj, yj) = poly[j];
+        if (yi > y) != (yj > y) && x < (xj - xi) * (y - yi) / (yj - yi) + xi {
+            inside = !inside;
+        }
+        j = i;
+    }
+    inside
+}
+
+/// Anti-aliased polygon fill: 4x4 supersampling per pixel, coverage
+/// blended over the destination. Optional hole polygon. Vector-quality
+/// at any scale — no jagged edges on a 4K monitor.
+fn fill_polygon_aa(
     frame: &mut [u32],
     w: usize,
     h: usize,
     poly: &[(f32, f32)],
+    hole: Option<&[(f32, f32)]>,
     x0: f32,
     y0: f32,
     k: f32,
     color: u32,
 ) {
+    if poly.len() < 3 || k <= 0.0 {
+        return;
+    }
+    let min_x = poly.iter().map(|p| p.0).fold(f32::MAX, f32::min);
+    let max_x = poly.iter().map(|p| p.0).fold(f32::MIN, f32::max);
     let min_y = poly.iter().map(|p| p.1).fold(f32::MAX, f32::min);
     let max_y = poly.iter().map(|p| p.1).fold(f32::MIN, f32::max);
-    let mut y = (y0 + min_y * k) as i32;
-    while (y as f32) < y0 + max_y * k {
-        let dy = (y as f32 - y0) / k;
-        let mut xs: Vec<f32> = Vec::new();
-        for i in 0..poly.len() {
-            let (ax, ay) = poly[i];
-            let (bx, by) = poly[(i + 1) % poly.len()];
-            if (ay <= dy && by > dy) || (by <= dy && ay > dy) {
-                xs.push(ax + (dy - ay) / (by - ay) * (bx - ax));
+    let px0 = ((x0 + min_x * k).floor() as i32).max(0);
+    let px1 = ((x0 + max_x * k).ceil() as i32).min(w as i32);
+    let py0 = ((y0 + min_y * k).floor() as i32).max(0);
+    let py1 = ((y0 + max_y * k).ceil() as i32).min(h as i32);
+    const SS: i32 = 4;
+    let (sr, sg, sb) = ((color >> 16) & 0xff, (color >> 8) & 0xff, color & 0xff);
+    for y in py0..py1 {
+        for x in px0..px1 {
+            let mut cover = 0u32;
+            for sy in 0..SS {
+                for sx in 0..SS {
+                    let dx = ((x as f32 + (sx as f32 + 0.5) / SS as f32) - x0) / k;
+                    let dy = ((y as f32 + (sy as f32 + 0.5) / SS as f32) - y0) / k;
+                    if point_in_poly(poly, dx, dy)
+                        && !hole.map_or(false, |hp| point_in_poly(hp, dx, dy))
+                    {
+                        cover += 1;
+                    }
+                }
+            }
+            if cover == 0 {
+                continue;
+            }
+            let idx = y as usize * w + x as usize;
+            if cover == (SS * SS) as u32 {
+                frame[idx] = color;
+            } else {
+                let a = cover * 255 / (SS * SS) as u32;
+                let dst = frame[idx];
+                let r = (sr * a + ((dst >> 16) & 0xff) * (255 - a)) / 255;
+                let g = (sg * a + ((dst >> 8) & 0xff) * (255 - a)) / 255;
+                let b = (sb * a + (dst & 0xff) * (255 - a)) / 255;
+                frame[idx] = (r << 16) | (g << 8) | b;
             }
         }
-        xs.sort_by(|a, b| a.partial_cmp(b).unwrap());
-        for pair in xs.chunks_exact(2) {
-            let x_start = (x0 + pair[0] * k) as i32;
-            let x_end = (x0 + pair[1] * k) as i32;
-            if x_end > x_start {
-                fill_rect(
+    }
+}
+
+/// Thin clean frame around the whole window, like the original.
+fn draw_window_frame(frame: &mut [u32], w: usize, h: usize) {
+    if w < 4 || h < 4 {
+        return;
+    }
+    const EDGE: u32 = 0x003a_3a3e;
+    for x in 0..w {
+        frame[x] = EDGE;
+        frame[(h - 1) * w + x] = EDGE;
+    }
+    for y in 0..h {
+        frame[y * w] = EDGE;
+        frame[y * w + w - 1] = EDGE;
+    }
+}
+
+/// Vector transport/window icons drawn over the skin sprites, scaled to
+/// the button size (which follows DPI), supersampled — never blurry.
+/// Speaker icon intentionally untouched (user: it came out clean).
+fn draw_vector_icons(frame: &mut [u32], w: usize, h: usize, skin: &pot_skin::SkinRenderer) {
+    for btn in skin.buttons() {
+        let kind = match btn.cmd.as_str() {
+            "CMD_MEDIA_PLAY" => 0,
+            "CMD_MEDIA_PAUSE" => 1,
+            "CMD_MEDIA_CLOSE" => 2,
+            "ID_PROCESS_PREV" => 3,
+            "ID_PROCESS_NEXT" => 4,
+            "ID_BASE_OPEN" => 5,
+            "CMD_ATTACH_WINDOW_OPEN" | "CMD_ATTACH_WINDOW_CLOSE" => 6,
+            "CMD_MIN_WINDOW" => 7,
+            "CMD_MAX_WINDOW" | "CMD_RESTORE_WINDOW" => 8,
+            "CMD_FULL_WINDOW" => 9,
+            "ID_APP_EXIT" => 10,
+            "ID_ETC_NEXTONTOP" => 11,
+            _ => continue,
+        };
+        let r = btn.rect;
+        if r.w < 10 || r.h < 10 {
+            continue;
+        }
+        // Clear the bitmap sprite area (centre), keep bar background.
+        let bg = if kind >= 7 { 0x0022_2222 } else { 0x001e_1e1e };
+        let clear = if kind >= 7 { 0.92 } else { 0.62 };
+        let cw = (r.w as f32 * clear) as i32;
+        let ch = (r.h as f32 * clear) as i32;
+        fill_rect(
+            frame,
+            w,
+            h,
+            Rect {
+                x: r.x + (r.w as i32 - cw) / 2,
+                y: r.y + (r.h as i32 - ch) / 2,
+                w: cw as u32,
+                h: ch as u32,
+            },
+            bg,
+        );
+        let color = if btn.hovered {
+            0x00ff_d23e
+        } else {
+            0x00e8_e8e8
+        };
+        let cx = r.x as f32 + r.w as f32 / 2.0;
+        let cy = r.y as f32 + r.h as f32 / 2.0;
+        // Design box 24x24, scaled to button (DPI-aware via rect size).
+        let s = (r.h as f32 * if kind >= 7 { 0.52 } else { 0.44 }) / 24.0;
+        let ox = cx - 12.0 * s;
+        let oy = cy - 12.0 * s;
+        let poly = |frame: &mut [u32], pts: &[(f32, f32)]| {
+            fill_polygon_aa(frame, w, h, pts, None, ox, oy, s, color);
+        };
+        match kind {
+            0 => poly(frame, &[(7.0, 4.0), (7.0, 20.0), (20.0, 12.0)]),
+            1 => {
+                poly(frame, &[(6.0, 4.0), (10.5, 4.0), (10.5, 20.0), (6.0, 20.0)]);
+                poly(
                     frame,
-                    w,
-                    h,
-                    Rect {
-                        x: x_start,
-                        y,
-                        w: (x_end - x_start) as u32,
-                        h: 1,
-                    },
-                    color,
+                    &[(13.5, 4.0), (18.0, 4.0), (18.0, 20.0), (13.5, 20.0)],
+                );
+            }
+            2 => poly(frame, &[(6.0, 6.0), (18.0, 6.0), (18.0, 18.0), (6.0, 18.0)]),
+            3 => {
+                poly(frame, &[(5.0, 5.0), (8.0, 5.0), (8.0, 19.0), (5.0, 19.0)]);
+                poly(frame, &[(20.0, 5.0), (20.0, 19.0), (9.0, 12.0)]);
+            }
+            4 => {
+                poly(
+                    frame,
+                    &[(16.0, 5.0), (19.0, 5.0), (19.0, 19.0), (16.0, 19.0)],
+                );
+                poly(frame, &[(4.0, 5.0), (4.0, 19.0), (15.0, 12.0)]);
+            }
+            5 => {
+                poly(frame, &[(12.0, 4.0), (20.0, 14.0), (4.0, 14.0)]);
+                poly(
+                    frame,
+                    &[(4.0, 17.0), (20.0, 17.0), (20.0, 20.0), (4.0, 20.0)],
+                );
+            }
+            6 => {
+                for i in 0..3 {
+                    let yy = 6.0 + i as f32 * 5.0;
+                    poly(
+                        frame,
+                        &[(4.0, yy), (20.0, yy), (20.0, yy + 2.4), (4.0, yy + 2.4)],
+                    );
+                }
+            }
+            7 => poly(
+                frame,
+                &[(4.0, 17.0), (20.0, 17.0), (20.0, 19.5), (4.0, 19.5)],
+            ),
+            8 => {
+                // square outline
+                poly(frame, &[(5.0, 5.0), (19.0, 5.0), (19.0, 7.4), (5.0, 7.4)]);
+                poly(
+                    frame,
+                    &[(5.0, 16.6), (19.0, 16.6), (19.0, 19.0), (5.0, 19.0)],
+                );
+                poly(frame, &[(5.0, 5.0), (7.4, 5.0), (7.4, 19.0), (5.0, 19.0)]);
+                poly(
+                    frame,
+                    &[(16.6, 5.0), (19.0, 5.0), (19.0, 19.0), (16.6, 19.0)],
+                );
+            }
+            9 => {
+                // fullscreen corners
+                for (fx, fy) in [(0.0f32, 0.0f32), (1.0, 0.0), (0.0, 1.0), (1.0, 1.0)] {
+                    let bx = 4.0 + fx * 11.0;
+                    let by = 4.0 + fy * 11.0;
+                    poly(
+                        frame,
+                        &[
+                            (bx, by),
+                            (bx + 5.0, by),
+                            (bx + 5.0, by + 2.4),
+                            (bx, by + 2.4),
+                        ],
+                    );
+                    poly(
+                        frame,
+                        &[
+                            (bx + fx * 2.6, by),
+                            (bx + fx * 2.6 + 2.4, by),
+                            (bx + fx * 2.6 + 2.4, by + 5.0),
+                            (bx + fx * 2.6, by + 5.0),
+                        ],
+                    );
+                }
+            }
+            10 => {
+                // X: two rotated bars as polygons
+                poly(frame, &[(5.0, 6.8), (6.8, 5.0), (19.0, 17.2), (17.2, 19.0)]);
+                poly(frame, &[(17.2, 5.0), (19.0, 6.8), (6.8, 19.0), (5.0, 17.2)]);
+            }
+            _ => {
+                // pin
+                poly(
+                    frame,
+                    &[
+                        (10.0, 3.0),
+                        (14.0, 3.0),
+                        (14.0, 10.0),
+                        (17.0, 14.0),
+                        (7.0, 14.0),
+                        (10.0, 10.0),
+                    ],
+                );
+                poly(
+                    frame,
+                    &[(11.0, 14.0), (13.0, 14.0), (13.0, 21.0), (11.0, 21.0)],
                 );
             }
         }
-        y += 1;
     }
 }
 
