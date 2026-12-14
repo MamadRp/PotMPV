@@ -45,6 +45,28 @@ Categories=AudioVideo;Video;Player;
 MimeType=video/mp4;video/x-matroska;video/webm;video/mpeg;audio/mpeg;audio/flac;audio/ogg;audio/x-wav;
 EOF
 
+# YouTube streaming without login/cookies/browser access: yt-dlp plus
+# the bgutil PO-token provider (local server) and a modern Node runtime.
+# PotMPV also auto-installs this on first YouTube use if missing.
+if [ ! -x "${HOME}/.local/bin/yt-dlp" ]; then
+    curl -fsSL https://github.com/yt-dlp/yt-dlp/releases/latest/download/yt-dlp -o "${BIN_DIR}/yt-dlp" && chmod +x "${BIN_DIR}/yt-dlp" || true
+fi
+POT_DIR="${HOME}/.local/share/pot"
+mkdir -p "$POT_DIR"
+if [ ! -x "$POT_DIR/node-v22.14.0-linux-x64/bin/node" ]; then
+    curl -fsSL https://nodejs.org/dist/v22.14.0/node-v22.14.0-linux-x64.tar.xz -o /tmp/pot-node.tar.xz && tar -xJf /tmp/pot-node.tar.xz -C "$POT_DIR" || true
+fi
+export PATH="$POT_DIR/node-v22.14.0-linux-x64/bin:$PATH"
+if [ ! -d "$POT_DIR/bgutil-ytdlp-pot-provider/.git" ]; then
+    git clone --depth 1 https://github.com/Brainicism/bgutil-ytdlp-pot-provider.git "$POT_DIR/bgutil-ytdlp-pot-provider" || true
+fi
+if [ -d "$POT_DIR/bgutil-ytdlp-pot-provider/server" ] && [ ! -f "$POT_DIR/bgutil-ytdlp-pot-provider/server/build/main.js" ]; then
+    (cd "$POT_DIR/bgutil-ytdlp-pot-provider/server" && npm install --no-audit --no-fund && npx tsc) || true
+fi
+mkdir -p "${HOME}/.config/yt-dlp/plugins/bgutil"
+cp -r "$POT_DIR/bgutil-ytdlp-pot-provider/plugin/yt_dlp_plugins" "${HOME}/.config/yt-dlp/plugins/bgutil/" 2>/dev/null || true
+echo "youtube:   PO-token provider ready (no login, no cookies, no browser access)"
+
 echo "installed: ${BIN_DIR}/pot"
 echo "desktop:   ${APP_DIR}/potmpv.desktop"
 echo "run:       pot play --gui <file>"

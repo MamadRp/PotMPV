@@ -96,3 +96,14 @@ files, bookmarks, resume), and `pot-cli` (the `pot` binary).
 
 MIT for PotMPV's own code — see [LICENSE](LICENSE). mpv/libmpv and
 FFmpeg keep their own licences (GPL/LGPL family); details in LICENSE.
+
+
+## YouTube streaming (no login, no cookies)
+
+Paste a YouTube link and it plays. YouTube's bot check rejects plain
+yt-dlp from many IPs; PotMPV automatically sets up the open-source
+[bgutil PO-token provider](https://github.com/Brainicism/bgutil-ytdlp-pot-provider)
+(a small local server on `127.0.0.1:4416`) plus a modern Node runtime
+under `~/.local/share/pot`. No account, no cookies, and PotMPV never
+touches your browser. If a stream still fails, the window stays open
+and shows the real error instead of closing.

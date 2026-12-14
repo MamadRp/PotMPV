@@ -7,6 +7,112 @@
 
 use std::process::Command;
 
+
+/// Directory for PotMPV's own streaming helpers (Node runtime, PO-token
+/// provider). Everything lives under the user's home; nothing touches
+/// the browser, no login and no cookies are ever used.
+pub fn pot_data_dir() -> std::path::PathBuf {
+    if let Some(home) = std::env::var_os("HOME") {
+        return std::path::Path::new(&home).join(".local/share/pot");
+    }
+    std::path::PathBuf::from(".local/share/pot")
+}
+
+/// Bundled modern Node (yt-dlp needs a JS runtime; distro Node is often
+/// too old for the PO-token provider). Falls back to system `node`.
+pub fn node_path() -> String {
+    let bundled = pot_data_dir().join("node-v22.14.0-linux-x64/bin/node");
+    if bundled.is_file() {
+        return bundled.to_string_lossy().into_owned();
+    }
+    "node".to_string()
+}
+
+fn pot_server_up() -> bool {
+    use std::io::{Read, Write};
+    let addr: std::net::SocketAddr = "127.0.0.1:4416".parse().unwrap();
+    if let Ok(mut stream) =
+        std::net::TcpStream::connect_timeout(&addr, std::time::Duration::from_millis(300))
+    {
+        let _ = stream.set_read_timeout(Some(std::time::Duration::from_millis(500)));
+        let _ = stream.write_all(b"GET /ping HTTP/1.0\r\n\r\n");
+        let mut buf = [0u8; 256];
+        if let Ok(n) = stream.read(&mut buf) {
+            return String::from_utf8_lossy(&buf[..n]).contains("server_uptime");
+        }
+    }
+    false
+}
+
+/// One-time automatic setup of the no-login YouTube stack: modern Node,
+/// the bgutil PO-token provider (plugin + local server). YouTube's bot
+/// check rejects plain yt-dlp from many IPs; a locally generated PO
+/// token satisfies it without any account, cookies or browser access.
+/// Runs only when the pieces are missing; failures are non-fatal.
+fn install_youtube_support() {
+    let dir = pot_data_dir();
+    let _ = std::fs::create_dir_all(&dir);
+    let script = r#"
+set -e
+DIR="$HOME/.local/share/pot"
+mkdir -p "$DIR"
+if [ ! -x "$DIR/node-v22.14.0-linux-x64/bin/node" ]; then
+  curl -fsSL https://nodejs.org/dist/v22.14.0/node-v22.14.0-linux-x64.tar.xz -o /tmp/pot-node.tar.xz
+  tar -xJf /tmp/pot-node.tar.xz -C "$DIR"
+fi
+export PATH="$DIR/node-v22.14.0-linux-x64/bin:$PATH"
+if [ ! -d "$DIR/bgutil-ytdlp-pot-provider/.git" ]; then
+  git clone --depth 1 https://github.com/Brainicism/bgutil-ytdlp-pot-provider.git "$DIR/bgutil-ytdlp-pot-provider"
+fi
+cd "$DIR/bgutil-ytdlp-pot-provider/server"
+[ -f build/main.js ] || { npm install --no-audit --no-fund && npx tsc; }
+mkdir -p "$HOME/.config/yt-dlp/plugins/bgutil"
+cp -r "$DIR/bgutil-ytdlp-pot-provider/plugin/yt_dlp_plugins" "$HOME/.config/yt-dlp/plugins/bgutil/"
+"#;
+    eprintln!("pot: setting up YouTube streaming support (one time, no login needed)…");
+    let _ = Command::new("sh").arg("-c").arg(script).status();
+}
+
+/// Make sure the local PO-token server is running before a YouTube
+/// stream/download. Installs the stack automatically on first use.
+pub fn ensure_youtube_support() {
+    if pot_server_up() {
+        return;
+    }
+    let server = pot_data_dir().join("bgutil-ytdlp-pot-provider/server/build/main.js");
+    if !server.is_file() {
+        install_youtube_support();
+    }
+    if server.is_file() {
+        let _ = Command::new(node_path())
+            .arg(&server)
+            .args(["--port", "4416"])
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .spawn();
+        for _ in 0..50 {
+            if pot_server_up() {
+                eprintln!("pot: YouTube PO-token provider ready (no login/cookies)");
+                return;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(200));
+        }
+    }
+    eprintln!("pot: PO-token provider unavailable; YouTube may block this IP");
+}
+
+pub fn plugin_dir() -> std::path::PathBuf {
+    if let Some(home) = std::env::var_os("HOME") {
+        return std::path::Path::new(&home).join(".config/yt-dlp/plugins/bgutil");
+    }
+    std::path::PathBuf::from(".config/yt-dlp/plugins/bgutil")
+}
+
+pub fn is_youtube(url: &str) -> bool {
+    let lower = url.to_ascii_lowercase();
+    lower.contains("youtube.com") || lower.contains("youtu.be")
+}
+
 /// Schemes the player can hand to ffmpeg without a local file.
 pub fn is_url(text: &str) -> bool {
     let lower = text.to_ascii_lowercase();
@@ -86,12 +192,17 @@ pub fn resolve(url: &str, quality: &str) -> String {
     if !is_url(url) || !needs_extractor(url) {
         return url.to_string();
     }
+    if is_youtube(url) {
+        ensure_youtube_support();
+    }
     let tool = ytdlp_path();
     let format = std::env::var("POT_YTDLP_FORMAT").unwrap_or_else(|_| format_for(quality));
     let output = Command::new(&tool)
         .args([
             "--no-playlist",
             "--no-warnings",
+            "--js-runtimes",
+            &format!("node:{}", node_path()),
             "-f",
             &format,
             "-g",
@@ -205,6 +316,9 @@ pub fn start_download(url: &str, dir: &std::path::Path) -> SharedDownload {
     let url = url.to_string();
     let dir = dir.to_path_buf();
     std::thread::spawn(move || {
+        if is_youtube(&url) {
+            ensure_youtube_support();
+        }
         let _ = std::fs::create_dir_all(&dir);
         let tool = ytdlp_path();
         let template = dir
@@ -213,6 +327,8 @@ pub fn start_download(url: &str, dir: &std::path::Path) -> SharedDownload {
             .into_owned();
         let child = Command::new(&tool)
             .args([
+                "--js-runtimes",
+                &format!("node:{}", node_path()),
                 "--newline",
                 "--no-playlist",
                 "--continue",

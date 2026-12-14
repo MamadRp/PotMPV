@@ -299,6 +299,15 @@ fn configure(mpv: &mut Mpv, wid: u64, opts: &Options, ctl: &Controls) -> Result<
         "script-opts",
         &format!("ytdl_hook-ytdl_path={}", crate::stream::ytdlp_path()),
     );
+    // yt-dlp needs a JS runtime for YouTube; point it at our bundled
+    // modern Node. The bgutil PO-token plugin (auto-installed, local
+    // server on 127.0.0.1:4416) satisfies YouTube's bot check with no
+    // login, no cookies and no browser access.
+    set_opt(
+        mpv,
+        "ytdl-raw-options",
+        &format!("js-runtimes=node:{},plugin-dirs={}", crate::stream::node_path(), crate::stream::plugin_dir().display()),
+    );
     set_opt(mpv, "input-default-bindings", "no");
     set_opt(mpv, "input-vo-keyboard", "no");
     set_opt(mpv, "terminal", "no");
@@ -543,6 +552,9 @@ fn play_track(
         let _ = mpv.set_prop("cache-pause-initial", "no");
     }
     ui.set_net_speed("");
+    if crate::stream::is_youtube(path) {
+        crate::stream::ensure_youtube_support();
+    }
     video.wait_viewable(Duration::from_millis(500));
     let _ = mpv.drain_events();
     let track_started = Instant::now();
@@ -594,6 +606,7 @@ fn play_track(
     let _ = mpv.set_prop("ab-loop-a", "no");
     let _ = mpv.set_prop("ab-loop-b", "no");
     let mut loaded = false;
+    let mut failed_idle = false;
     let mut saw_start = false;
     let mut last_log = String::new();
     let mut recent_paths: Vec<String> = Vec::new();
@@ -736,7 +749,19 @@ fn play_track(
                         } else {
                             "failed to load".to_string()
                         };
-                        action = Action::Failed(message);
+                        if is_url {
+                            // Stream failed: keep the window open with
+                            // the real error on screen instead of
+                            // exiting like a crash. User can open
+                            // another file/URL or quit normally.
+                            eprintln!("pot: stream failed: {message}");
+                            show(mpv, &format!("Stream failed: {message}"));
+                            failed_idle = true;
+                            saw_start = false;
+                            loaded = false;
+                        } else {
+                            action = Action::Failed(message);
+                        }
                     } else if saw_start && reason == 0 && loaded {
                         action = Action::End;
                     }
@@ -755,7 +780,7 @@ fn play_track(
                 video.raise();
             }
         }
-        if !loaded && track_started.elapsed() > load_timeout {
+        if !loaded && !failed_idle && track_started.elapsed() > load_timeout {
             let message = if last_log.is_empty() {
                 "timed out loading (bad file or unreachable stream)".to_string()
             } else {
