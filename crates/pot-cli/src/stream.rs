@@ -7,7 +7,6 @@
 
 use std::process::Command;
 
-
 /// Directory for PotMPV's own streaming helpers (Node runtime, PO-token
 /// provider). Everything lives under the user's home; nothing touches
 /// the browser, no login and no cookies are ever used.

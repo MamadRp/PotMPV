@@ -306,7 +306,11 @@ fn configure(mpv: &mut Mpv, wid: u64, opts: &Options, ctl: &Controls) -> Result<
     set_opt(
         mpv,
         "ytdl-raw-options",
-        &format!("js-runtimes=node:{},plugin-dirs={}", crate::stream::node_path(), crate::stream::plugin_dir().display()),
+        &format!(
+            "js-runtimes=node:{},plugin-dirs={}",
+            crate::stream::node_path(),
+            crate::stream::plugin_dir().display()
+        ),
     );
     set_opt(mpv, "input-default-bindings", "no");
     set_opt(mpv, "input-vo-keyboard", "no");

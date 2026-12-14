@@ -427,7 +427,7 @@ impl Ui {
                 Rect {
                     x: 0,
                     y: 0,
-                    w: (w as i32 - 175).max(220) as u32,
+                    w: (w as i32 - 152).max(220) as u32,
                     h: bar_h as u32,
                 },
                 bg,
@@ -453,30 +453,6 @@ impl Ui {
                 h,
                 Rect {
                     x: tx + 20,
-                    y: 4,
-                    w: 1,
-                    h: (bar_h - 8) as u32,
-                },
-                0x000d_0d0d,
-            );
-            fill_rect(
-                frame,
-                w,
-                h,
-                Rect {
-                    x: w as i32 - 175,
-                    y: 0,
-                    w: 42,
-                    h: bar_h as u32,
-                },
-                bg,
-            );
-            fill_rect(
-                frame,
-                w,
-                h,
-                Rect {
-                    x: w as i32 - 175,
                     y: 4,
                     w: 1,
                     h: (bar_h - 8) as u32,
@@ -616,6 +592,20 @@ impl Ui {
     }
     pub fn hit(&self, x: f64, y: f64) -> Option<SkinHit> {
         if let Some(skin) = self.skin.as_ref() {
+            // Title-bar cluster is redrawn by us (pin removed, four even
+            // cells); hits must match the drawing, not the skin slots.
+            let bar_h = skin.video_rect().y;
+            let cluster_x = self.skin_size.0 as i32 - 152;
+            if bar_h >= 24 && y >= 0.0 && y < bar_h as f64 && x >= cluster_x as f64 {
+                let cell = ((x as i32 - cluster_x) / 38).clamp(0, 3);
+                let cmd = [
+                    "CMD_MIN_WINDOW",
+                    "CMD_MAX_WINDOW",
+                    "CMD_FULL_WINDOW",
+                    "ID_APP_EXIT",
+                ][cell as usize];
+                return Some(SkinHit::Command(cmd.to_string()));
+            }
             return skin.hit_test(x as i32, y as i32);
         }
         chrome::Layout::new(self.skin_size.0, self.skin_size.1).hit(x, y)
@@ -901,9 +891,12 @@ fn draw_crisp_icons(frame: &mut [u32], w: usize, h: usize, skin: &pot_skin::Skin
             "CMD_MAX_WINDOW" | "CMD_RESTORE_WINDOW" => 8,
             "CMD_FULL_WINDOW" => 9,
             "ID_APP_EXIT" => 10,
-            "ID_ETC_NEXTONTOP" => 11,
+            "ID_ETC_NEXTONTOP" => continue,
             _ => continue,
         };
+        if kind >= 7 {
+            continue; // title cluster drawn cleanly below
+        }
         let r = btn.rect;
         if r.w < 12 || r.h < 12 {
             continue;
@@ -1017,6 +1010,152 @@ fn draw_crisp_icons(frame: &mut [u32], w: usize, h: usize, skin: &pot_skin::Skin
                     (9.5, 9.5),
                 ]);
                 poly(&[(10.8, 14.0), (13.2, 14.0), (13.2, 21.5), (10.8, 21.5)]);
+            }
+        }
+    }
+    draw_title_cluster(frame, w, h, skin);
+    draw_bottom_dividers(frame, w, h, skin);
+}
+
+/// Four even title-bar cells (min/max/full/close), pin removed.
+/// The skin slots left crooked dividers and uneven gaps; this redraws
+/// the whole cluster: flat background, one straight divider, equal
+/// 38px cells, glyphs centred on one axis, crisp white / yellow hover.
+fn draw_title_cluster(frame: &mut [u32], w: usize, h: usize, skin: &pot_skin::SkinRenderer) {
+    let bar_h = skin.video_rect().y;
+    if bar_h < 24 || w < 320 {
+        return;
+    }
+    let bg = frame
+        .get((bar_h / 2) as usize * w + w / 2)
+        .copied()
+        .unwrap_or(0x0022_2222)
+        & 0x00ff_ffff;
+    let x0 = w as i32 - 152;
+    fill_rect(
+        frame,
+        w,
+        h,
+        Rect {
+            x: x0,
+            y: 0,
+            w: 152,
+            h: bar_h as u32,
+        },
+        bg,
+    );
+    // One straight divider, inset like the original.
+    fill_rect(
+        frame,
+        w,
+        h,
+        Rect {
+            x: x0,
+            y: 4,
+            w: 1,
+            h: (bar_h - 8) as u32,
+        },
+        0x000d_0d0d,
+    );
+    let hovered: Vec<String> = skin
+        .buttons()
+        .into_iter()
+        .filter(|b| b.hovered)
+        .map(|b| b.cmd)
+        .collect();
+    let cmds = [
+        "CMD_MIN_WINDOW",
+        "CMD_MAX_WINDOW",
+        "CMD_FULL_WINDOW",
+        "ID_APP_EXIT",
+    ];
+    for (i, cmd) in cmds.iter().enumerate() {
+        let cx = x0 as f32 + 38.0 * i as f32 + 19.0;
+        let cy = bar_h as f32 / 2.0;
+        let color = if hovered.iter().any(|c| c == cmd) {
+            0x00ff_d23e
+        } else {
+            0x00f4_f4f4
+        };
+        let glyph = 15.0f32;
+        let sc = glyph / 24.0;
+        let ox = cx - 12.0 * sc;
+        let oy = cy - 12.0 * sc;
+        let mut poly =
+            |pts: &[(f32, f32)]| fill_polygon_aa(frame, w, h, pts, None, ox, oy, sc, color);
+        match i {
+            0 => poly(&[(4.0, 10.8), (20.0, 10.8), (20.0, 13.6), (4.0, 13.6)]),
+            1 => {
+                poly(&[(4.5, 4.5), (19.5, 4.5), (19.5, 7.3), (4.5, 7.3)]);
+                poly(&[(4.5, 16.7), (19.5, 16.7), (19.5, 19.5), (4.5, 19.5)]);
+                poly(&[(4.5, 4.5), (7.3, 4.5), (7.3, 19.5), (4.5, 19.5)]);
+                poly(&[(16.7, 4.5), (19.5, 4.5), (19.5, 19.5), (16.7, 19.5)]);
+            }
+            2 => {
+                for (fx, fy) in [(0.0f32, 0.0f32), (1.0, 0.0), (0.0, 1.0), (1.0, 1.0)] {
+                    let bx = 3.5 + fx * 10.5;
+                    let by = 3.5 + fy * 10.5;
+                    poly(&[
+                        (bx, by),
+                        (bx + 6.5, by),
+                        (bx + 6.5, by + 2.8),
+                        (bx, by + 2.8),
+                    ]);
+                    poly(&[
+                        (bx + fx * 3.7, by),
+                        (bx + fx * 3.7 + 2.8, by),
+                        (bx + fx * 3.7 + 2.8, by + 6.5),
+                        (bx + fx * 3.7, by + 6.5),
+                    ]);
+                }
+            }
+            _ => {
+                poly(&[(4.8, 7.2), (7.2, 4.8), (19.2, 16.8), (16.8, 19.2)]);
+                poly(&[(16.8, 4.8), (19.2, 7.2), (7.2, 19.2), (4.8, 16.8)]);
+            }
+        }
+    }
+}
+
+/// Clean straight dividers around the seek/volume row: one line at the
+/// top of the row (under the video) and one under it, above the
+/// transport bar — like the original. Covers broken skin border bits.
+fn draw_bottom_dividers(frame: &mut [u32], w: usize, h: usize, skin: &pot_skin::SkinRenderer) {
+    let video = skin.video_rect();
+    let seek_top = video.y + video.h as i32;
+    let transport_top = skin
+        .buttons()
+        .iter()
+        .filter(|b| b.cmd == "CMD_MEDIA_PLAY")
+        .map(|b| b.rect.y)
+        .min();
+    for y in [Some(seek_top), transport_top].into_iter().flatten() {
+        if y > 0 && (y as usize) < h {
+            fill_rect(
+                frame,
+                w,
+                h,
+                Rect {
+                    x: 0,
+                    y: y - 1,
+                    w: w as u32,
+                    h: 1,
+                },
+                0x000d_0d0d,
+            );
+            if (y as usize) + 1 < h {
+                fill_rect(
+                    frame,
+                    w,
+                    h,
+                    Rect {
+                        x: 0,
+                        y,
+                        w: w as u32,
+                        h: 1,
+                    },
+                    0x0033_3336,
+                );
             }
         }
     }

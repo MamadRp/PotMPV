@@ -830,6 +830,7 @@ fn is_removed_cmd(cmd: &str) -> bool {
             | "ID_CONTROL_BOX_WINDOW"
             | "ID_EPG_EXPLORER"
             | "CMD_POPUP_USER_MENU"
+            | "ID_ETC_NEXTONTOP"
     )
 }
 
@@ -1295,7 +1296,7 @@ impl SkinRenderer {
                 let rail_h = self.px(slider.back_src.h.max(1));
                 let track = Rect {
                     x: rect.x,
-                    y: rect.y + (rect.h as i32 - rail_h as i32) / 2,
+                    y: rect.y + (rect.h as i32 - rail_h as i32) / 2 + self.px(5) as i32,
                     w: rect.w,
                     h: rail_h,
                 };
@@ -1356,7 +1357,7 @@ impl SkinRenderer {
                 let rail_h = self.px(slider.back_src.h.max(1));
                 let track = Rect {
                     x: rect.x,
-                    y: rect.y + (rect.h as i32 - rail_h as i32) / 2,
+                    y: rect.y + (rect.h as i32 - rail_h as i32) / 2 + self.px(5) as i32,
                     w: rect.w,
                     h: rail_h,
                 };
@@ -1542,8 +1543,11 @@ impl SkinRenderer {
                 if slider.thumb_w > 0 && slider.thumb_h > 0 {
                     let cx = slider.rect.x + (frac * slider.rect.w as f32) as i32;
                     let dest = Rect {
-                        x: cx - slider.thumb_w as i32 / 2,
-                        y: slider.rect.y + (slider.rect.h as i32 - slider.thumb_h as i32) / 2,
+                        x: (cx - slider.thumb_w as i32 / 2)
+                            .clamp(2, (self.width as i32 - slider.thumb_w as i32 - 2).max(2)),
+                        y: slider.rect.y
+                            + (slider.rect.h as i32 - slider.thumb_h as i32) / 2
+                            + self.px(5) as i32,
                         w: slider.thumb_w,
                         h: slider.thumb_h,
                     };
@@ -1986,7 +1990,7 @@ mod tests {
     fn alternate_state_buttons_are_not_drawn_together() {
         let r = one_bar("<Button Align='Left' Width='10' Height='30' CmdID='ID_ETC_NEXTONTOP' AutoVisible='1' /><Button Align='Left' Width='10' Height='30' CmdID='ID_ETC_NEXTONTOP' AutoVisible='2' /><Button Align='Left' Width='10' Height='30' CmdID='CMD_RESTORE_WINDOW' /><Button Align='Left' Width='10' Height='30' CmdID='CMD_ATTACH_WINDOW_CLOSE' /><Button Align='Left' Width='10' Height='30' CmdID='ID_APP_EXIT' />");
         assert_eq!(
-            r.hit_test(15, 71),
+            r.hit_test(5, 71),
             Some(SkinHit::Command("ID_APP_EXIT".into()))
         );
     }
