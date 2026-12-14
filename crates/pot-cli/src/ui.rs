@@ -1014,7 +1014,6 @@ fn draw_crisp_icons(frame: &mut [u32], w: usize, h: usize, skin: &pot_skin::Skin
         }
     }
     draw_title_cluster(frame, w, h, skin);
-    draw_bottom_dividers(frame, w, h, skin);
 }
 
 /// Four even title-bar cells (min/max/full/close), pin removed.
@@ -1112,50 +1111,6 @@ fn draw_title_cluster(frame: &mut [u32], w: usize, h: usize, skin: &pot_skin::Sk
             _ => {
                 poly(&[(4.8, 7.2), (7.2, 4.8), (19.2, 16.8), (16.8, 19.2)]);
                 poly(&[(16.8, 4.8), (19.2, 7.2), (7.2, 19.2), (4.8, 16.8)]);
-            }
-        }
-    }
-}
-
-/// Clean straight dividers around the seek/volume row: one line at the
-/// top of the row (under the video) and one under it, above the
-/// transport bar — like the original. Covers broken skin border bits.
-fn draw_bottom_dividers(frame: &mut [u32], w: usize, h: usize, skin: &pot_skin::SkinRenderer) {
-    let video = skin.video_rect();
-    let seek_top = video.y + video.h as i32;
-    let transport_top = skin
-        .buttons()
-        .iter()
-        .filter(|b| b.cmd == "CMD_MEDIA_PLAY")
-        .map(|b| b.rect.y)
-        .min();
-    for y in [Some(seek_top), transport_top].into_iter().flatten() {
-        if y > 0 && (y as usize) < h {
-            fill_rect(
-                frame,
-                w,
-                h,
-                Rect {
-                    x: 0,
-                    y: y - 1,
-                    w: w as u32,
-                    h: 1,
-                },
-                0x000d_0d0d,
-            );
-            if (y as usize) + 1 < h {
-                fill_rect(
-                    frame,
-                    w,
-                    h,
-                    Rect {
-                        x: 0,
-                        y,
-                        w: w as u32,
-                        h: 1,
-                    },
-                    0x0033_3336,
-                );
             }
         }
     }

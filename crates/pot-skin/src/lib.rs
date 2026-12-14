@@ -784,6 +784,7 @@ struct SliderDraw {
     fill_src: Rect,
     /// AltImage (buffered/downloaded) sprite, if the skin ships one.
     alt_src: Option<Rect>,
+    back_src: Rect,
     thumb_image: Option<String>,
     thumb_src: Rect,
     thumb_w: u32,
@@ -1001,6 +1002,7 @@ impl SkinRenderer {
         };
         let widgets = self.layout.widgets.clone();
         self.layout_children(&widgets, root, &mut chrome);
+        self.flatten_seek_row(&mut chrome);
         // A skin with no explicit video cut-out gets the whole surface.
         if !self.layout.video_contain {
             self.video = root;
@@ -1009,6 +1011,79 @@ impl SkinRenderer {
             self.video = root;
         }
         self.chrome = chrome;
+    }
+
+    /// The seek/volume row must be one flat surface with the transport
+    /// bar below it — same background colour, no band, no frame lines —
+    /// like the original. The stock skin paints the seek dock as a
+    /// raised strip with dark edges; repaint the whole row with the
+    /// transport bar's own colour, keep the buttons that live in the
+    /// row (speaker), and redraw the slider back rails centred.
+    fn flatten_seek_row(&mut self, canvas: &mut [u32]) {
+        let seek_top = self.video.y + self.video.h as i32;
+        let Some(transport_top) = self.play_rect.map(|r| r.y) else {
+            return;
+        };
+        if transport_top <= seek_top || seek_top < 0 {
+            return;
+        }
+        let (w, h) = (self.width as usize, self.height as usize);
+        // Transport bar background, sampled mid-bar away from labels.
+        let sample_y = (transport_top + 4).clamp(0, h as i32 - 1) as usize;
+        let bg = canvas[sample_y * w + w / 2] & 0x00ff_ffff;
+        // Preserve row buttons (speaker) exactly as painted.
+        let saved: Vec<(Rect, Vec<u32>)> = self
+            .hits
+            .iter()
+            .filter(|hit| {
+                matches!(hit.action, HitAction::Command(_))
+                    && hit.rect.y >= seek_top
+                    && hit.rect.y < transport_top
+            })
+            .map(|hit| {
+                let r = hit.rect;
+                let mut px = Vec::new();
+                for y in r.y.max(0)..(r.y + r.h as i32).min(h as i32) {
+                    for x in r.x.max(0)..(r.x + r.w as i32).min(w as i32) {
+                        px.push(canvas[y as usize * w + x as usize]);
+                    }
+                }
+                (r, px)
+            })
+            .collect();
+        fill_rect(
+            canvas,
+            w,
+            h,
+            Rect {
+                x: 0,
+                y: seek_top,
+                w: self.width,
+                h: (transport_top - seek_top) as u32,
+            },
+            bg,
+        );
+        for (r, px) in saved {
+            let mut i = 0;
+            for y in r.y.max(0)..(r.y + r.h as i32).min(h as i32) {
+                for x in r.x.max(0)..(r.x + r.w as i32).min(w as i32) {
+                    // Only the glyph: flat bg elsewhere.
+                    let c = px[i] & 0x00ff_ffff;
+                    if c != bg {
+                        canvas[y as usize * w + x as usize] = c;
+                    }
+                    i += 1;
+                }
+            }
+        }
+        // Back rails, thin and centred in the row.
+        for slider in self.sliders.clone() {
+            if let Some(name) = &slider.thumb_image {
+                if let Some(img) = self.image(name) {
+                    draw_image_rect(canvas, w, h, &img, slider.back_src, slider.track, true);
+                }
+            }
+        }
     }
 
     /// Compact bottom chrome like the original: seek row 22px,
@@ -1315,7 +1390,7 @@ impl SkinRenderer {
                 let rail_h = self.px(slider.back_src.h.max(1));
                 let track = Rect {
                     x: rect.x,
-                    y: rect.y + (rect.h as i32 - rail_h as i32) / 2 + self.px(5) as i32,
+                    y: rect.y + (rect.h as i32 - rail_h as i32) / 2,
                     w: rect.w,
                     h: rail_h,
                 };
@@ -1376,7 +1451,7 @@ impl SkinRenderer {
                 let rail_h = self.px(slider.back_src.h.max(1));
                 let track = Rect {
                     x: rect.x,
-                    y: rect.y + (rect.h as i32 - rail_h as i32) / 2 + self.px(5) as i32,
+                    y: rect.y + (rect.h as i32 - rail_h as i32) / 2,
                     w: rect.w,
                     h: rail_h,
                 };
@@ -1385,6 +1460,7 @@ impl SkinRenderer {
                     track,
                     fill_src: widget.src,
                     alt_src: slider.alt_src,
+                    back_src: slider.back_src,
                     thumb_image: widget.image.clone(),
                     thumb_src: slider.thumb_src,
                     thumb_w: self.px(slider.thumb_w),
@@ -1579,34 +1655,6 @@ impl SkinRenderer {
                             dest,
                             true,
                         );
-                    }
-                }
-            }
-        }
-        // Clean round knobs centred on the seek/volume rails,
-        // fully inside the row (sprite thumbs clipped at edges).
-        for slider in self.sliders.clone() {
-            if slider.rect.w < 50 {
-                continue;
-            }
-            let frac = match slider.kind {
-                SliderKind::Seek => state.position.clamp(0.0, 1.0),
-                SliderKind::Volume => {
-                    if state.muted { 0.0 } else { state.volume.clamp(0.0, 1.0) }
-                }
-                SliderKind::Other => continue,
-            };
-            let r = if slider.kind == SliderKind::Seek { 6 } else { 5 };
-            let cx = (slider.rect.x + (frac * slider.rect.w as f32) as i32)
-                .clamp(r + 2, self.width as i32 - r - 3);
-            let cy = slider.rect.y + slider.rect.h as i32 / 2;
-            for dy in -r..=r {
-                for dx in -r..=r {
-                    if dx * dx + dy * dy <= r * r {
-                        let (x, y) = (cx + dx, cy + dy);
-                        if x >= 0 && y >= 0 && (x as usize) < self.width as usize && (y as usize) < self.height as usize {
-                            frame[y as usize * self.width as usize + x as usize] = 0x00ff_ffff;
-                        }
                     }
                 }
             }
