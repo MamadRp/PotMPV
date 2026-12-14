@@ -1,0 +1,9 @@
+[package]
+name = "pot-db"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Media library database for pot: recent files, resume positions, bookmarks, playlists, watch stats"
+
+[dependencies]
+rusqlite = { version = "0.43", features = ["bundled"] }

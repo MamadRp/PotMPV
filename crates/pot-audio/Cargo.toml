@@ -1,0 +1,13 @@
+[package]
+name = "pot-audio"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Audio output: device backends (system/PipeWire/ALSA/WASAPI via cpal, null), volume and mute, sample-rate conversion, clock-synced ring buffer — the Linux counterpart of PotMPV's WASAPI/DirectSound/BASS renderers"
+
+[features]
+default = ["cpal-backend"]
+cpal-backend = ["dep:cpal"]
+
+[dependencies]
+cpal = { workspace = true, optional = true }

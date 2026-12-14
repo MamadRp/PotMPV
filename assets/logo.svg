@@ -1,0 +1,6 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512">
+  <rect x="8" y="8" width="496" height="496" rx="96" fill="#111113"/>
+  <polygon points="150,442 150,240 205,240 256,332 307,240 362,240 362,442 307,442 307,322 256,398 205,322 205,442" fill="#FFFFFF"/>
+  <path fill="#FFFFFF" fill-rule="evenodd" d="M150,70 H362 V270 H150 Z M205,125 H307 V215 H205 Z"/>
+  <polygon points="222,140 222,200 284,170" fill="#F2B632"/>
+</svg>

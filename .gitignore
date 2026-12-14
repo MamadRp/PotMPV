@@ -1,0 +1,16 @@
+# Build output
+/target/
+**/target/
+
+# User-supplied skin assets — never ship third-party artwork
+*.dsf
+/assets/skins/
+IconPack/
+
+# Local reference / analysis material (not part of PotMPV)
+analysis/
+docs/reference-capture/
+docs/ours-capture/
+.muse-backups/
+*.bak
+*~

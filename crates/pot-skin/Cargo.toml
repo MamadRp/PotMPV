@@ -1,0 +1,12 @@
+[package]
+name = "pot-skin"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "PotMPV .dsf skin package reader, layout parser and software compositor"
+
+[dependencies]
+zip = { version = "2.6", default-features = false, features = ["deflate"] }
+image = { version = "0.25", default-features = false, features = ["png", "bmp", "jpeg"] }
+quick-xml = "0.36"
+font8x8 = "0.3"

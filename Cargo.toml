@@ -1,0 +1,38 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/pot-core",
+    "crates/pot-media",
+    "crates/pot-audio",
+    "crates/pot-encode",
+    "crates/pot-cli",
+    "crates/pot-gui",
+    "crates/pot-subs",
+    "crates/pot-skin",
+    "crates/pot-db",
+]
+default-members = [
+    "crates/pot-core",
+    "crates/pot-media",
+    "crates/pot-audio",
+    "crates/pot-encode",
+    "crates/pot-cli",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+
+[workspace.dependencies]
+serde = { version = "1", features = ["derive"] }
+toml = "0.8"
+symphonia = { version = "0.5", features = ["aac", "isomp4", "mp3"] }
+cpal = "0.15"
+
+[profile.release]
+lto = "thin"
+codegen-units = 1
+opt-level = 3
+panic = "abort"
+strip = true

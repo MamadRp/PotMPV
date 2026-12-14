@@ -1,0 +1,1192 @@
+//! Player chrome: an optional user-supplied `.dsf` skin, with the
+//! built-in flat control bar as the default/fallback. No skin assets
+//! ship with PotMPV; drop your own `Default.dsf` in
+//! `~/.config/pot/` (see `find_default_skin`) to use one.
+//!
+//! The playback loop only knows "video pixels in, window pixels out"; this
+//! module owns the dock layout, mouse hit-testing and the small OSD text
+//! layer (title/time/toast) that PotMPV draws over the picture.
+
+use std::path::{Path, PathBuf};
+use std::sync::OnceLock;
+
+use crate::chrome;
+use crate::panels::{Playlist, PlaylistHit};
+use crate::text::visual_text;
+use ab_glyph::{Font, FontVec, PxScale, ScaleFont};
+use pot_gui::window::MouseKind;
+use pot_skin::{
+    draw_text_shadow, fill_rect, fill_rect_alpha, Rect, SkinHit, SkinLayout, SkinPackage,
+    SkinRenderer, SkinState, SkinVars,
+};
+
+pub struct Ui {
+    skin: Option<SkinRenderer>,
+    skin_size: (u32, u32),
+    layout_name: String,
+    skin_path: Option<PathBuf>,
+    title: String,
+    hover: Option<(f64, f64)>,
+    media_codec: String,
+    media_audio: String,
+    media_channels: u32,
+    media_hw: bool,
+    media_hdr: bool,
+    /// Live network rate label ("2.4 MB/s") for the skin download-rate
+    /// box; empty hides the box (local files show nothing).
+    net_speed: String,
+    playlist: Playlist,
+}
+
+impl Ui {
+    pub fn new(skin_path: Option<&Path>, layout: Option<&str>, width: u32, height: u32) -> Self {
+        // A user-supplied .dsf skin wins when present; otherwise the
+        // built-in chrome is the look.
+        let mut ui = Self {
+            skin: None,
+            skin_size: (width.max(1), height.max(1)),
+            layout_name: layout.unwrap_or("VideoSkin.xml").to_string(),
+            skin_path: None,
+            title: String::new(),
+            hover: None,
+            media_codec: String::new(),
+            media_audio: String::new(),
+            media_channels: 0,
+            media_hw: false,
+            media_hdr: false,
+            net_speed: String::new(),
+            playlist: Playlist::default(),
+        };
+        let found = skin_path.map(Path::to_path_buf).or_else(find_default_skin);
+        if let Some(path) = found {
+            match load_skin(&path, layout, width, height) {
+                Ok((renderer, name)) => {
+                    ui.layout_name = name;
+                    ui.skin = Some(renderer);
+                    ui.skin_path = Some(path);
+                    ui.apply_codec_boxes();
+                    return ui;
+                }
+                Err(e) => eprintln!("pot: skin {}: {e}; using built-in chrome", path.display()),
+            }
+        }
+        ui.apply_codec_boxes();
+        ui
+    }
+
+    pub fn skin_path(&self) -> Option<&Path> {
+        self.skin_path.as_deref()
+    }
+
+    /// Height of the title bar drawn by the player itself.
+    pub fn title_bar_height(&self) -> f64 {
+        self.skin
+            .as_ref()
+            .map(|s| s.video_rect().y.max(0) as f64)
+            .unwrap_or(chrome::TITLE_H as f64)
+    }
+
+    pub fn is_native(&self) -> bool {
+        self.skin.is_none()
+    }
+
+    /// True when the loaded skin has its own `CMD_TITLE_MESSAGE` label, so the
+    /// file name is drawn inside that label and not by `draw_overlay`.
+    pub fn has_title_label(&self) -> bool {
+        self.skin.as_ref().map_or(false, |s| {
+            s.labels().iter().any(|l| l.cmd == "CMD_TITLE_MESSAGE")
+        })
+    }
+
+    pub fn set_title(&mut self, title: &str) {
+        if self.title != title {
+            self.title = title.to_string();
+        }
+    }
+
+    pub fn set_hover(&mut self, x: f64, y: f64) {
+        self.hover = Some((x, y));
+    }
+
+    /// Value of a slider being dragged, even when the pointer left it.
+    pub fn drag_value(&self, seek: bool, x: f64) -> Option<f32> {
+        if let Some(skin) = self.skin.as_ref() {
+            return skin.slider_fraction(seek, x as i32);
+        }
+        let layout = chrome::Layout::new(self.skin_size.0, self.skin_size.1);
+        Some(if seek {
+            layout.seek_fraction(x)
+        } else {
+            layout.volume_fraction(x)
+        })
+    }
+
+    pub fn layout_name(&self) -> &str {
+        &self.layout_name
+    }
+
+    /// Size the video must be composed at for the current window size.
+    pub fn video_size(&mut self, width: u32, height: u32) -> (u32, u32) {
+        let width = width.max(1);
+        let height = height.max(1);
+        if let Some(skin) = self.skin.as_mut() {
+            if self.skin_size != (width, height) {
+                skin.resize(width, height);
+                self.skin_size = (width, height);
+            }
+            let r = skin.video_rect();
+            return (r.w.max(1), r.h.max(1));
+        }
+        self.skin_size = (width, height);
+        let r = chrome::Layout::new(width, height).video();
+        (r.w, r.h)
+    }
+
+    pub fn video_rect(&self, width: u32, height: u32) -> Rect {
+        if let Some(skin) = self.skin.as_ref() {
+            return skin.video_rect();
+        }
+        chrome::Layout::new(width, height).video()
+    }
+
+    pub fn scale(&self) -> f32 {
+        self.skin.as_ref().map(|s| s.scale()).unwrap_or(1.0)
+    }
+
+    /// Scale for menus/panels. Their base sizes are already the readable
+    /// ones (menu text ~19px, panel text ~15px at 100% DPI), so they
+    /// follow DPI directly without the old chrome boost.
+    pub fn menu_scale(&self) -> f32 {
+        self.scale().clamp(0.85, 1.6)
+    }
+
+    /// Follow the window's DPI scale (1.0 = 96 dpi), with `POT_SCALE` as a
+    /// manual override for displays the window manager reports wrongly.
+    /// Menus, panels and skin chrome all read this one scale, so text grows
+    /// with the display instead of staying at a fixed tiny size.
+    pub fn set_dpi_scale(&mut self, dpi: f32) {
+        let override_scale = std::env::var("POT_SCALE")
+            .ok()
+            .and_then(|v| v.parse::<f32>().ok())
+            .filter(|v| *v > 0.0);
+        // Original proportions: slim bars, proportionate buttons, video
+        // dominates. Scaling the whole skin 2x to enlarge text made the
+        // bars chunky and cheap-looking; instead the skin stays at DPI
+        // scale and only the *fonts* drawn into it are boosted (see
+        // draw_skin_labels / draw_overlay). POT_SCALE overrides.
+        let scale = override_scale.unwrap_or(dpi).clamp(0.75, 3.5);
+        if let Some(skin) = self.skin.as_mut() {
+            skin.set_scale(scale);
+        }
+    }
+
+    /// The video area after the playlist dock takes its share. libmpv's
+    /// native child must use exactly this rectangle, otherwise the panel is
+    /// hidden behind the video surface.
+    pub fn video_output_rect(&self, width: u32, height: u32, fullscreen: bool) -> Rect {
+        let base = self.video_base_rect(width, height, fullscreen);
+        if !self.playlist.is_open() {
+            return base;
+        }
+        let panel = self.playlist_rect(width, height, fullscreen);
+        Rect {
+            x: base.x,
+            y: base.y,
+            w: base.w.saturating_sub(panel.w).max(1),
+            h: base.h,
+        }
+    }
+
+    fn video_base_rect(&self, width: u32, height: u32, fullscreen: bool) -> Rect {
+        if fullscreen {
+            Rect {
+                x: 0,
+                y: 0,
+                w: width.max(1),
+                h: height.max(1),
+            }
+        } else {
+            self.video_rect(width, height)
+        }
+    }
+
+    pub fn playlist_rect(&self, width: u32, height: u32, fullscreen: bool) -> Rect {
+        let base = self.video_base_rect(width, height, fullscreen);
+        let mut pw = Playlist::width(self.menu_scale()).min((base.w / 2).max(1));
+        if base.w > 260 {
+            pw = pw.min(base.w - 220);
+        }
+        pw = pw.max(1);
+        Rect {
+            x: base.x + base.w as i32 - pw as i32,
+            y: base.y,
+            w: pw,
+            h: base.h,
+        }
+    }
+
+    pub fn playlist_open(&self) -> bool {
+        self.playlist.is_open()
+    }
+
+    pub fn set_playlist(&mut self, items: &[String], current: usize) {
+        self.playlist.set_items(items, current);
+    }
+
+    pub fn set_playlist_watched(&mut self, watched: Vec<Option<(u64, u64, bool)>>) {
+        self.playlist.set_watched(watched);
+    }
+
+    pub fn playlist_browser_is_file(&self, index: usize) -> bool {
+        self.playlist.browser_is_file(index)
+    }
+
+    /// Advance panel smooth-scroll; true while still animating.
+    pub fn playlist_tick(&mut self) -> bool {
+        self.playlist.tick()
+    }
+
+    pub fn toggle_playlist(&mut self) {
+        self.playlist.toggle();
+    }
+
+    pub fn close_playlist(&mut self) {
+        self.playlist.close();
+    }
+
+    pub fn playlist_search_active(&self) -> bool {
+        self.playlist.is_open() && self.playlist.search_active()
+    }
+
+    pub fn playlist_search_push(&mut self, ch: char) {
+        self.playlist.search_push(ch);
+    }
+
+    pub fn playlist_search_backspace(&mut self) {
+        self.playlist.search_backspace();
+    }
+
+    pub fn playlist_search_escape(&mut self) {
+        self.playlist.search_escape();
+    }
+
+    /// Browser row activated: folder navigates inside the panel (None),
+    /// media file returns its path for playback.
+    pub fn playlist_browser_activate(&mut self, index: usize) -> Option<String> {
+        self.playlist.browser_activate(index)
+    }
+
+    pub fn playlist_hit(
+        &mut self,
+        x: f64,
+        y: f64,
+        width: u32,
+        height: u32,
+        fullscreen: bool,
+    ) -> Option<PlaylistHit> {
+        if !self.playlist.is_open() {
+            return None;
+        }
+        let rect = self.playlist_rect(width, height, fullscreen);
+        self.playlist.hit(rect, x, y, self.menu_scale())
+    }
+
+    pub fn playlist_scroll(&mut self, delta: f32, width: u32, height: u32, fullscreen: bool) {
+        if !self.playlist.is_open() {
+            return;
+        }
+        let rect = self.playlist_rect(width, height, fullscreen);
+        self.playlist.scroll_by(delta, rect, self.menu_scale());
+    }
+
+    pub fn draw_playlist(&self, frame: &mut [u32], width: u32, height: u32, fullscreen: bool) {
+        if !self.playlist.is_open() {
+            return;
+        }
+        let rect = self.playlist_rect(width, height, fullscreen);
+        self.playlist
+            .draw(frame, width, height, rect, self.menu_scale(), self.hover);
+    }
+
+    /// Compose the final window frame from a video-sized RGB buffer.
+    pub fn compose(
+        &mut self,
+        video: &[u32],
+        state: &SkinState,
+        width: u32,
+        height: u32,
+    ) -> Vec<u32> {
+        if let Some(skin) = self.skin.as_mut() {
+            skin.set_hover(self.hover.map(|(x, y)| (x as i32, y as i32)));
+            return skin.render_with_state(Some(video), state);
+        }
+        self.compose_native(video, state, width, height)
+    }
+
+    /// True when the loaded skin declares live text slots, so the player
+    /// should fill those instead of drawing a floating time readout.
+    pub fn has_skin_labels(&self) -> bool {
+        self.skin
+            .as_ref()
+            .map_or(true, |skin| !skin.labels().is_empty())
+    }
+
+    /// Codec/audio metadata shown in the skin's own bottom-bar boxes.
+    /// Every box is backed by real engine data (mpv video-codec /
+    /// audio-codec / audio-params / hwdec-current / video-params gamma);
+    /// a box with no real data is hidden, never drawn empty.
+    pub fn set_media_info(&mut self, codec: &str, audio: &str, channels: u32, hw: bool, hdr: bool) {
+        self.media_codec = codec.to_string();
+        self.media_audio = audio.to_string();
+        self.media_channels = channels;
+        self.media_hw = hw;
+        self.media_hdr = hdr;
+        self.apply_codec_boxes();
+    }
+
+    /// Set/clear the bottom-bar network speed readout. Empty = hidden.
+    pub fn set_net_speed(&mut self, label: &str) {
+        if self.net_speed != label {
+            self.net_speed = label.to_string();
+            self.apply_codec_boxes();
+        }
+    }
+
+    fn apply_codec_boxes(&mut self) {
+        let mut hidden: Vec<&str> = Vec::new();
+        if self.media_codec.is_empty() {
+            hidden.push("CMD_VIDEO_OUT_HW_SW_MESSAGE");
+            hidden.push("CMD_VIDEO_CODEC_FOURCC_MESSAGE");
+        }
+        if !self.media_hdr {
+            hidden.push("ID_VIDEO_PS_SMPTE_2084");
+        }
+        if self.media_audio.is_empty() {
+            hidden.push("CMD_AUDIO_CODEC_TYPE_MESSAGE");
+        }
+        if self.media_channels == 0 {
+            hidden.push("CMD_AUDIO_OUT_NUM_CHANNEL_MESSAGE");
+        }
+        // Download-rate box only appears with real network data behind it.
+        if self.net_speed.is_empty() {
+            hidden.push("CMD_DOWNLOAD_RATE_MESSAGE");
+        }
+        hidden.push("CMD_WDM_CHANNEL_MESSAGE");
+        if let Some(skin) = self.skin.as_mut() {
+            skin.set_hidden_cmds(&hidden);
+        }
+    }
+
+    /// Fill the skin's label slots (time, total time, codec, channels).
+    pub fn draw_skin_labels(
+        &self,
+        frame: &mut [u32],
+        width: u32,
+        height: u32,
+        position_ms: u64,
+        duration_ms: u64,
+    ) {
+        let Some(skin) = self.skin.as_ref() else {
+            let mut badges = vec![fourcc(&self.media_codec), fourcc(&self.media_audio)];
+            if self.media_channels > 0 {
+                badges.push(format!("{}CH", self.media_channels));
+            }
+            if !self.media_codec.is_empty() {
+                badges.push(if self.media_hw { "H/W" } else { "S/W" }.to_string());
+            }
+            let layout = chrome::Layout::new(width, height);
+            layout.draw_text(frame, &self.title, position_ms, duration_ms, &badges);
+            if duration_ms == 0 && self.title.is_empty() {
+                draw_center_logo(frame, width as usize, height as usize, layout.video());
+            }
+            return;
+        };
+        let w = width as usize;
+        let h = height as usize;
+        // Rebrand the skin title bar: stock skins bake their own product
+        // name into the logo/title bitmaps, so paint over that strip with
+        // the bar's own background colour and write PotMPV instead. The
+        // file-name label is drawn by the loop below, on the clean strip.
+        let bar_h = skin.video_rect().y;
+        if bar_h >= 24 && w > 220 {
+            let bg = frame.get(2 * w + 16).copied().unwrap_or(0x001e1e1e) & 0x00ff_ffff;
+            fill_rect(
+                frame,
+                w,
+                h,
+                Rect {
+                    x: 8,
+                    y: 2,
+                    w: 62,
+                    h: (bar_h - 4) as u32,
+                },
+                bg,
+            );
+            fill_rect(
+                frame,
+                w,
+                h,
+                Rect {
+                    x: 100,
+                    y: 2,
+                    w: 110,
+                    h: (bar_h - 4) as u32,
+                },
+                bg,
+            );
+            let px = (bar_h as f32 * 0.52).clamp(14.0, 18.0);
+            draw_ttf(frame, w, h, 15, 0, bar_h, "PotMPV", px, 0x00dcdcdc, true);
+            if self.title.is_empty() {
+                draw_ttf(frame, w, h, 106, 0, bar_h, "PotMPV", px, 0x00dcdcdc, true);
+            }
+        }
+        for label in skin.labels() {
+            let text = match label.cmd.as_str() {
+                "CMD_CURRENTTIME_MESSAGE" | "CMD_CURRENTTIME_MIN_MESSAGE" => {
+                    format_time(position_ms)
+                }
+                "CMD_TOTALTIME_MESSAGE" | "CMD_TOTALTIME_MIN_MESSAGE" => format_time(duration_ms),
+                // File name lives in the skin's own title label, clipped to it.
+                "CMD_TITLE_MESSAGE" => ellipsize(
+                    &self.title,
+                    (label.font_size as f32 * 1.35).max(15.0),
+                    label.rect.w as f32,
+                ),
+                "CMD_VIDEO_CODEC_FOURCC_MESSAGE" => fourcc(&self.media_codec),
+                "CMD_DOWNLOAD_RATE_MESSAGE" => self.net_speed.clone(),
+                "CMD_AUDIO_CODEC_TYPE_MESSAGE" => fourcc(&self.media_audio),
+                "CMD_AUDIO_OUT_NUM_CHANNEL_MESSAGE" => {
+                    if self.media_channels > 0 {
+                        format!("{}CH", self.media_channels)
+                    } else {
+                        String::new()
+                    }
+                }
+                "CMD_VIDEO_OUT_HW_SW_MESSAGE" => {
+                    if self.media_codec.is_empty() {
+                        String::new()
+                    } else if self.media_hw {
+                        "H/W".to_string()
+                    } else {
+                        "S/W".to_string()
+                    }
+                }
+                _ => label.text.clone().unwrap_or_default(),
+            };
+            if text.is_empty() {
+                continue;
+            }
+            // Font-only boost: stock labels are ~11px; draw them at a
+            // legible 15px+ inside the slim original bars.
+            let px = (label.font_size as f32 * 1.35).max(15.0);
+            let tw = measure_text(&text, px).ceil() as i32;
+            // Codec boxes centre their label like the original.
+            let hori = if label.cmd.contains("_MESSAGE")
+                && (label.cmd.contains("CODEC")
+                    || label.cmd.contains("HW_SW")
+                    || label.cmd.contains("CHANNEL")
+                    || label.cmd.contains("DOWNLOAD_RATE"))
+            {
+                1
+            } else {
+                label.hori
+            };
+            let x = match hori {
+                1 => label.rect.x + (label.rect.w as i32 - tw) / 2,
+                2 => label.rect.x + label.rect.w as i32 - tw - 1,
+                _ => label.rect.x,
+            };
+            // The skin download-rate box overlaps the codec box; shift
+            // the rate right of the codec boxes like the original.
+            let x = if label.cmd == "CMD_DOWNLOAD_RATE_MESSAGE" {
+                x + 96
+            } else {
+                x
+            };
+            let (x, top, box_h) = (x, label.rect.y, label.rect.h as i32);
+            draw_ttf(frame, w, h, x, top, box_h, &text, px, label.color, false);
+        }
+        if duration_ms == 0 && self.title.is_empty() {
+            draw_center_logo(frame, w, h, skin.video_rect());
+        }
+    }
+
+    fn compose_native(
+        &mut self,
+        video: &[u32],
+        state: &SkinState,
+        width: u32,
+        height: u32,
+    ) -> Vec<u32> {
+        let w = width as usize;
+        let mut frame = vec![0u32; w * height as usize];
+        let layout = chrome::Layout::new(width, height);
+        let r = layout.video();
+        let start = (r.y as usize * w).min(frame.len());
+        let copy = (w * r.h as usize).min(video.len()).min(frame.len() - start);
+        frame[start..start + copy].copy_from_slice(&video[..copy]);
+        layout.draw(&mut frame, state, self.hover);
+        frame
+    }
+
+    pub fn hit(&self, x: f64, y: f64) -> Option<SkinHit> {
+        if let Some(skin) = self.skin.as_ref() {
+            return skin.hit_test(x as i32, y as i32);
+        }
+        chrome::Layout::new(self.skin_size.0, self.skin_size.1).hit(x, y)
+    }
+}
+
+fn load_skin(
+    path: &Path,
+    layout: Option<&str>,
+    width: u32,
+    height: u32,
+) -> Result<(SkinRenderer, String), String> {
+    let package = SkinPackage::open(path)?;
+    load_package(package, layout, width, height)
+}
+
+fn load_package(
+    package: SkinPackage,
+    layout: Option<&str>,
+    width: u32,
+    height: u32,
+) -> Result<(SkinRenderer, String), String> {
+    let layouts = package.layouts();
+    let name = layout
+        .map(str::to_string)
+        .or_else(|| {
+            layouts
+                .iter()
+                .find(|l| l.eq_ignore_ascii_case("VideoSkin.xml"))
+                .map(|s| s.to_string())
+        })
+        .or_else(|| layouts.first().map(|s| s.to_string()))
+        .ok_or_else(|| "no XML layout in skin".to_string())?;
+    let vars = SkinVars::for_layout(&name);
+    let xml = package.expand(&name, &vars)?;
+    let parsed = SkinLayout::parse(&xml)?;
+    let renderer = SkinRenderer::new(package, parsed, width, height);
+    Ok((renderer, name))
+}
+
+/// Locate a user-supplied `.dsf` skin. Search order: `$POT_SKIN`,
+/// `~/.config/pot/Default.dsf`, `~/.local/share/pot/skins/Default.dsf`,
+/// next to the executable, then `assets/skins/` in a checkout.
+pub fn find_default_skin() -> Option<PathBuf> {
+    if let Some(path) = std::env::var_os("POT_SKIN") {
+        let path = PathBuf::from(path);
+        if path.is_file() {
+            return Some(path);
+        }
+    }
+    let mut candidates = Vec::new();
+    if let Some(cfg) = std::env::var_os("XDG_CONFIG_HOME") {
+        candidates.push(PathBuf::from(cfg).join("pot/Default.dsf"));
+    }
+    if let Some(home) = std::env::var_os("HOME") {
+        candidates.push(PathBuf::from(&home).join(".config/pot/Default.dsf"));
+    }
+    if let Some(data) = std::env::var_os("XDG_DATA_HOME") {
+        candidates.push(PathBuf::from(data).join("pot/skins/Default.dsf"));
+    }
+    if let Some(home) = std::env::var_os("HOME") {
+        candidates.push(PathBuf::from(home).join(".local/share/pot/skins/Default.dsf"));
+    }
+    if let Ok(exe) = std::env::current_exe() {
+        if let Some(dir) = exe.parent() {
+            candidates.push(dir.join("skins/Default.dsf"));
+            candidates.push(dir.join("../share/pot/skins/Default.dsf"));
+        }
+    }
+    candidates.push(PathBuf::from("assets/skins/Default.dsf"));
+    candidates.into_iter().find(|p| p.is_file())
+}
+
+/// PotMPV's own empty-state mark, drawn by us (no shipped artwork):
+/// the PM monogram — P on top, M underneath sharing the stem, a
+/// yellow play triangle inside the P bowl — with "PotMPV" underneath,
+/// the video area. Same geometry as `assets/logo.svg`.
+fn draw_center_logo(frame: &mut [u32], w: usize, h: usize, video: Rect) {
+    if video.w < 220 || video.h < 220 {
+        return;
+    }
+    // Design box 512x512 (see assets/logo.svg), drawn 190px wide.
+    let size = 190.0f32;
+    let k = size / 512.0;
+    let cx = video.x + video.w as i32 / 2;
+    let cy = video.y + video.h as i32 / 2 - 30;
+    let x0 = cx as f32 - size / 2.0;
+    let y0 = cy as f32 - size / 2.0;
+    const M_POLY: [(f32, f32); 12] = [
+        (150.0, 442.0),
+        (150.0, 240.0),
+        (205.0, 240.0),
+        (256.0, 332.0),
+        (307.0, 240.0),
+        (362.0, 240.0),
+        (362.0, 442.0),
+        (307.0, 442.0),
+        (307.0, 322.0),
+        (256.0, 398.0),
+        (205.0, 322.0),
+        (205.0, 442.0),
+    ];
+    const P_OUT: [(f32, f32); 4] = [(150.0, 70.0), (362.0, 70.0), (362.0, 270.0), (150.0, 270.0)];
+    const P_IN: [(f32, f32); 4] = [
+        (205.0, 125.0),
+        (307.0, 125.0),
+        (307.0, 215.0),
+        (205.0, 215.0),
+    ];
+    const TRI: [(f32, f32); 3] = [(222.0, 140.0), (222.0, 200.0), (284.0, 170.0)];
+    fill_polygon(frame, w, h, &M_POLY, x0, y0, k, 0x00ff_ffff);
+    fill_polygon(frame, w, h, &P_OUT, x0, y0, k, 0x00ff_ffff);
+    fill_polygon(frame, w, h, &P_IN, x0, y0, k, 0x0000_0000);
+    fill_polygon(frame, w, h, &TRI, x0, y0, k, 0x00f2_b632);
+    let px = 30.0f32;
+    let tw = measure_text("PotMPV", px) as i32;
+    draw_ttf(
+        frame,
+        w,
+        h,
+        cx - tw / 2,
+        (y0 + size) as i32 + 6,
+        40,
+        "PotMPV",
+        px,
+        0x00dcdcdc,
+        true,
+    );
+}
+
+/// Scanline polygon fill in design-box coordinates.
+fn fill_polygon(
+    frame: &mut [u32],
+    w: usize,
+    h: usize,
+    poly: &[(f32, f32)],
+    x0: f32,
+    y0: f32,
+    k: f32,
+    color: u32,
+) {
+    let min_y = poly.iter().map(|p| p.1).fold(f32::MAX, f32::min);
+    let max_y = poly.iter().map(|p| p.1).fold(f32::MIN, f32::max);
+    let mut y = (y0 + min_y * k) as i32;
+    while (y as f32) < y0 + max_y * k {
+        let dy = (y as f32 - y0) / k;
+        let mut xs: Vec<f32> = Vec::new();
+        for i in 0..poly.len() {
+            let (ax, ay) = poly[i];
+            let (bx, by) = poly[(i + 1) % poly.len()];
+            if (ay <= dy && by > dy) || (by <= dy && ay > dy) {
+                xs.push(ax + (dy - ay) / (by - ay) * (bx - ax));
+            }
+        }
+        xs.sort_by(|a, b| a.partial_cmp(b).unwrap());
+        for pair in xs.chunks_exact(2) {
+            let x_start = (x0 + pair[0] * k) as i32;
+            let x_end = (x0 + pair[1] * k) as i32;
+            if x_end > x_start {
+                fill_rect(
+                    frame,
+                    w,
+                    h,
+                    Rect {
+                        x: x_start,
+                        y,
+                        w: (x_end - x_start) as u32,
+                        h: 1,
+                    },
+                    color,
+                );
+            }
+        }
+        y += 1;
+    }
+}
+
+/// Small status/OSD layer drawn after the skin.
+pub struct Overlay<'a> {
+    pub position_ms: u64,
+    pub duration_ms: u64,
+    pub speed: f64,
+    pub title: &'a str,
+    pub show_title: bool,
+    /// The skin's own time labels are filled in, so skip the floating
+    /// readout (PotMPV writes time into its control bar, not on video).
+    pub show_time: bool,
+    pub toast: Option<&'a str>,
+    pub video: Rect,
+}
+
+pub fn draw_overlay(frame: &mut [u32], width: u32, height: u32, o: &Overlay<'_>) {
+    let w = width as usize;
+    let h = height as usize;
+    if o.video.y >= 24 && !o.title.is_empty() {
+        // Skinned window: PotMPV keeps the file name in its own title
+        // bar, between the logo/menu on the left and the window buttons.
+        let bar_h = o.video.y;
+        let right_reserve = 150.min(width / 3);
+        let avail = width.saturating_sub(106 + right_reserve).max(8) as f32;
+        let px = (bar_h as f32 * 0.52).clamp(14.0, 18.0);
+        let text = ellipsize(o.title, px, avail);
+        draw_ttf(
+            frame,
+            w,
+            h,
+            106,
+            0,
+            bar_h as i32,
+            &text,
+            px,
+            0x00dcdcdc,
+            true,
+        );
+    } else if o.show_title && !o.title.is_empty() {
+        let px = 18.0;
+        let text_w = (measure_text(o.title, px) + 22.0).min(width.saturating_sub(24) as f32) as u32;
+        fill_rect_alpha(
+            frame,
+            w,
+            h,
+            Rect {
+                x: o.video.x + 8,
+                y: o.video.y + 8,
+                w: text_w,
+                h: 34,
+            },
+            0x000000,
+            170,
+        );
+        draw_ttf(
+            frame,
+            w,
+            h,
+            o.video.x + 18,
+            o.video.y + 8,
+            34,
+            o.title,
+            px,
+            0x00f2f2f2,
+            true,
+        );
+    }
+
+    // Time/speed readout, right-aligned above the control bar like the
+    // PotMPV default skin. No box: a shadow keeps it legible on video.
+    let time = format!(
+        "{} / {}{}",
+        format_time(o.position_ms),
+        format_time(o.duration_ms),
+        if (o.speed - 1.0).abs() > 0.01 {
+            format!("   {:.2}x", o.speed)
+        } else {
+            String::new()
+        }
+    );
+    let time_px = 16.0;
+    let tw = measure_text(&time, time_px).ceil() as i32;
+    let tx = (o.video.x + o.video.w as i32 - tw - 12).max(o.video.x + 4);
+    let ty = (o.video.y + o.video.h as i32 - 24).max(o.video.y + 2);
+    if o.show_time {
+        draw_ttf(frame, w, h, tx, ty, 22, &time, time_px, 0x00e8e8e8, true);
+    }
+
+    if let Some(toast) = o.toast {
+        let px = 18.0;
+        let tw = (measure_text(toast, px) + 30.0).min(width.saturating_sub(20) as f32) as u32;
+        let x = (width as i32 - tw as i32) / 2;
+        let y = o.video.y + 28;
+        fill_rect_alpha(frame, w, h, Rect { x, y, w: tw, h: 44 }, 0x000000, 190);
+        fill_rect(frame, w, h, Rect { x, y, w: tw, h: 2 }, 0x004fa3ff);
+        let text = ellipsize(toast, px, tw.saturating_sub(26) as f32);
+        draw_ttf(frame, w, h, x + 14, y + 2, 40, &text, px, 0x00ffffff, true);
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Text: system TrueType font, with the 8x8 bitmap font as a last resort.
+// ---------------------------------------------------------------------------
+
+fn system_font() -> Option<&'static FontVec> {
+    static FONT: OnceLock<Option<FontVec>> = OnceLock::new();
+    FONT.get_or_init(|| {
+        const CANDIDATES: &[&str] = &[
+            // Vazirmatn carries Persian glyphs *and* Arabic presentation
+            // forms, which `text::visual_text` uses for shaping.
+            "/usr/share/fonts/truetype/vazirmatn/Vazirmatn-Medium.ttf",
+            "/usr/share/fonts/truetype/vazirmatn/Vazirmatn-Regular.ttf",
+            "/usr/share/fonts/truetype/noto/NotoSansArabic-Regular.ttf",
+            "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
+            "/usr/share/fonts/truetype/liberation/LiberationSans-Regular.ttf",
+            "/usr/share/fonts/truetype/noto/NotoSans-Regular.ttf",
+            "/usr/share/fonts/truetype/ubuntu/Ubuntu-R.ttf",
+        ];
+        for path in CANDIDATES {
+            if let Ok(bytes) = std::fs::read(path) {
+                if let Ok(font) = FontVec::try_from_vec(bytes) {
+                    return Some(font);
+                }
+            }
+        }
+        None
+    })
+    .as_ref()
+}
+
+/// Latin/digit font: Vazirmatn's Latin glyphs have a small x-height and
+/// look tiny next to the original's Segoe UI, so Latin runs use Noto Sans
+/// (similar metrics to Segoe) while Persian/Arabic stays on Vazirmatn.
+fn latin_font() -> Option<&'static FontVec> {
+    static FONT: OnceLock<Option<FontVec>> = OnceLock::new();
+    FONT.get_or_init(|| {
+        const CANDIDATES: &[&str] = &[
+            "/usr/share/fonts/truetype/noto/NotoSans-Regular.ttf",
+            "/usr/share/fonts/truetype/liberation/LiberationSans-Regular.ttf",
+            "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
+        ];
+        for path in CANDIDATES {
+            if let Ok(bytes) = std::fs::read(path) {
+                if let Ok(font) = FontVec::try_from_vec(bytes) {
+                    return Some(font);
+                }
+            }
+        }
+        None
+    })
+    .as_ref()
+}
+
+fn is_rtl_glyph(ch: char) -> bool {
+    matches!(ch,
+        '\u{0590}'..='\u{08FF}' | '\u{FB50}'..='\u{FDFF}' | '\u{FE70}'..='\u{FEFF}')
+}
+
+/// The font that should draw `ch`: Vazirmatn for RTL, Noto Sans for Latin.
+fn font_for<'a>(ch: char, rtl_font: &'a FontVec) -> &'a FontVec {
+    if is_rtl_glyph(ch) {
+        rtl_font
+    } else {
+        latin_font().unwrap_or(rtl_font)
+    }
+}
+
+/// Width in pixels of `text` at `px` size.
+pub(crate) fn measure_text(text: &str, px: f32) -> f32 {
+    let shaped = visual_text(text);
+    match system_font() {
+        Some(font) => shaped
+            .chars()
+            .map(|c| {
+                let f = font_for(c, font);
+                f.as_scaled(PxScale::from(px)).h_advance(f.glyph_id(c))
+            })
+            .sum(),
+        None => shaped.chars().count() as f32 * 8.0 * (px / 8.0).max(1.0),
+    }
+}
+
+/// Truncate with an ellipsis so the result fits in `max_width` pixels.
+pub(crate) fn ellipsize(text: &str, px: f32, max_width: f32) -> String {
+    if measure_text(text, px) <= max_width {
+        return text.to_string();
+    }
+    let chars: Vec<char> = text.chars().collect();
+    let mut end = chars.len();
+    while end > 0 {
+        let candidate: String = chars[..end].iter().collect::<String>() + "...";
+        if measure_text(&candidate, px) <= max_width {
+            return candidate;
+        }
+        end -= 1;
+    }
+    "...".to_string()
+}
+
+/// Draw text with its top-left at (x, top) inside a box `box_h` pixels high.
+/// Uses the system TTF; falls back to the skin's bitmap font on a machine
+/// without any TrueType font installed.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn draw_ttf(
+    frame: &mut [u32],
+    w: usize,
+    h: usize,
+    x: i32,
+    top: i32,
+    box_h: i32,
+    text: &str,
+    px: f32,
+    color: u32,
+    shadow: bool,
+) {
+    let Some(font) = system_font() else {
+        let scale = ((px / 8.0).round() as u32).max(1);
+        let y = top + ((box_h - (8 * scale) as i32) / 2).max(0);
+        draw_text_shadow(frame, w, h, x, y, text, scale, color);
+        return;
+    };
+    let shaped = visual_text(text);
+    let scale = PxScale::from(px);
+    let scaled = font.as_scaled(scale);
+    let line_h = scaled.ascent() - scaled.descent();
+    let baseline = top as f32 + (box_h as f32 - line_h) / 2.0 + scaled.ascent();
+    if shadow {
+        draw_run(
+            frame,
+            w,
+            h,
+            font,
+            scale,
+            &shaped,
+            x as f32 + 1.0,
+            baseline + 1.0,
+            0x000000,
+            3,
+            4,
+        );
+    }
+    draw_run(
+        frame, w, h, font, scale, &shaped, x as f32, baseline, color, 4, 4,
+    );
+}
+
+#[allow(clippy::too_many_arguments)]
+fn draw_run(
+    frame: &mut [u32],
+    w: usize,
+    h: usize,
+    font: &FontVec,
+    scale: PxScale,
+    text: &str,
+    x: f32,
+    baseline: f32,
+    color: u32,
+    alpha_num: u32,
+    alpha_den: u32,
+) {
+    // Glyphs are rasterized once and cached: outlining every glyph on every
+    // frame was the main reason menus and hover felt rough. The caret is
+    // snapped to whole pixels so cached bitmaps stay crisp (no subpixel
+    // shimmer while the pointer moves).
+    let mut caret = x;
+    for ch in text.chars() {
+        let glyph_font = font_for(ch, font);
+        let id = glyph_font.glyph_id(ch);
+        if ch != ' ' {
+            let glyph = cached_glyph(glyph_font, scale, ch);
+            let origin_x = caret.round() as i32 + glyph.left;
+            let origin_y = baseline.round() as i32 + glyph.top;
+            for gy in 0..glyph.height {
+                let py = origin_y + gy as i32;
+                if py < 0 || py as usize >= h {
+                    continue;
+                }
+                let row = gy * glyph.width;
+                for gx in 0..glyph.width {
+                    let coverage = glyph.alpha[row + gx];
+                    if coverage == 0 {
+                        continue;
+                    }
+                    let px = origin_x + gx as i32;
+                    if px < 0 || px as usize >= w {
+                        continue;
+                    }
+                    let a = coverage as u32 * alpha_num / alpha_den;
+                    blend(frame, py as usize * w + px as usize, color, a);
+                }
+            }
+        }
+        caret += glyph_font.as_scaled(scale).h_advance(id);
+    }
+}
+
+/// One rasterized glyph: alpha coverage plus its offset from the caret
+/// origin on the baseline.
+struct GlyphBitmap {
+    left: i32,
+    top: i32,
+    width: usize,
+    height: usize,
+    alpha: Vec<u8>,
+}
+
+fn cached_glyph(font: &FontVec, scale: PxScale, ch: char) -> std::rc::Rc<GlyphBitmap> {
+    use std::cell::RefCell;
+    use std::collections::HashMap;
+    thread_local! {
+        static CACHE: RefCell<HashMap<(char, u32, bool), std::rc::Rc<GlyphBitmap>>> =
+            RefCell::new(HashMap::new());
+    }
+    // Quarter-pixel size buckets: sizes in this UI are stable, so the cache
+    // stays small (a few hundred glyphs) while covering every label.
+    let key = (ch, (scale.x * 4.0).round() as u32, is_rtl_glyph(ch));
+    CACHE.with(|cache| {
+        if let Some(hit) = cache.borrow().get(&key) {
+            return hit.clone();
+        }
+        let id = font.glyph_id(ch);
+        let glyph = id.with_scale_and_position(scale, ab_glyph::point(0.0, 0.0));
+        let bitmap = match font.outline_glyph(glyph) {
+            Some(outlined) => {
+                let bounds = outlined.px_bounds();
+                let width = (bounds.max.x - bounds.min.x).ceil().max(0.0) as usize;
+                let height = (bounds.max.y - bounds.min.y).ceil().max(0.0) as usize;
+                let mut alpha = vec![0u8; width * height];
+                outlined.draw(|gx, gy, coverage| {
+                    let (gx, gy) = (gx as usize, gy as usize);
+                    if gx < width && gy < height {
+                        alpha[gy * width + gx] = (coverage * 255.0) as u8;
+                    }
+                });
+                GlyphBitmap {
+                    left: bounds.min.x.floor() as i32,
+                    top: bounds.min.y.floor() as i32,
+                    width,
+                    height,
+                    alpha,
+                }
+            }
+            None => GlyphBitmap {
+                left: 0,
+                top: 0,
+                width: 0,
+                height: 0,
+                alpha: Vec::new(),
+            },
+        };
+        let bitmap = std::rc::Rc::new(bitmap);
+        cache.borrow_mut().insert(key, bitmap.clone());
+        bitmap
+    })
+}
+
+fn blend(frame: &mut [u32], idx: usize, color: u32, alpha: u32) {
+    if alpha == 0 {
+        return;
+    }
+    if alpha >= 255 {
+        frame[idx] = color;
+        return;
+    }
+    let dst = frame[idx];
+    let a = alpha;
+    let inv = 255 - a;
+    let r = (((color >> 16) & 0xff) * a + ((dst >> 16) & 0xff) * inv) / 255;
+    let g = (((color >> 8) & 0xff) * a + ((dst >> 8) & 0xff) * inv) / 255;
+    let b = ((color & 0xff) * a + (dst & 0xff) * inv) / 255;
+    frame[idx] = (r << 16) | (g << 8) | b;
+}
+
+pub fn format_time(ms: u64) -> String {
+    let total = ms / 1000;
+    let h = total / 3600;
+    let m = (total % 3600) / 60;
+    let s = total % 60;
+    // Original always shows the full 00:00:17 / 00:21:46 form.
+    format!("{h:02}:{m:02}:{s:02}")
+}
+
+/// Compact codec name for the skin's codec box (PotMPV shows a short
+/// fourcc-like token there, not the full FFmpeg codec description).
+fn fourcc(codec: &str) -> String {
+    let token = codec
+        .split(|c: char| c.is_whitespace() || c == '(' || c == ',' || c == '/')
+        .next()
+        .unwrap_or("")
+        .replace('.', "")
+        .to_ascii_uppercase();
+    match token.as_str() {
+        "MPEG2VIDEO" => "MPEG2".into(),
+        "MPEG4" => "MPEG4".into(),
+        "EAC3" => "E-AC3".into(),
+        "H264" | "AVC1" => "AVC1".into(),
+        "HEVC" | "H265" | "HVC1" => "HVC1".into(),
+        "AAC" => "AAC".into(),
+        "MP3" => "MP3".into(),
+        "FLAC" => "FLAC".into(),
+        "OPUS" => "Opus".into(),
+        "VORBIS" => "Vorbis".into(),
+        "AC3" => "AC3".into(),
+        "DTS" => "DTS".into(),
+        "AV1" | "DAV1D" | "LIBAOM-AV1" | "LIBDAV1D" => "AV1".into(),
+        "VP9" => "VP9".into(),
+        "PCM_S16LE" | "PCM_S24LE" => "PCM".into(),
+        other => other.to_string(),
+    }
+}
+
+/// Translate a skin `CmdID` to a player command. Unknown IDs are ignored so
+/// a newer skin cannot break playback.
+pub fn skin_command(cmd: &str) -> Option<pot_core::commands::Command> {
+    use pot_core::commands::Command;
+    Some(match cmd {
+        "CMD_MEDIA_PLAY" | "CMD_MEDIA_PAUSE" => Command::TogglePlay,
+        "ID_BASE_OPEN" => Command::Open,
+        // In the skin, CMD_MEDIA_CLOSE is the *stop* button next to play and
+        // pause (BottomVideo.txt). Only ID_APP_EXIT (title-bar X) quits.
+        "CMD_MEDIA_CLOSE" | "CMD_STOP" => Command::SeekAbsolute { ms: 0 },
+        "ID_APP_EXIT" => Command::Exit,
+        "ID_ETC_NEXTONTOP" => Command::Unknown("TOGGLE_ON_TOP".into()),
+        "ID_PLAYBACK_5SEC_BACK" => Command::SeekRelative { delta_ms: -5_000 },
+        "ID_PLAYBACK_5SEC_FORW" => Command::SeekRelative { delta_ms: 5_000 },
+        "ID_PROCESS_PREV" => Command::Previous,
+        "ID_PROCESS_NEXT" => Command::Next,
+        "ID_AUDIO_MUTE" => Command::ToggleMute,
+        "CMD_FULL_WINDOW" => Command::ToggleFullscreen,
+        "CMD_TOGGLE_MAX" => Command::Maximize,
+        "CMD_MAX_WINDOW" => Command::Maximize,
+        "CMD_RESTORE_WINDOW" => Command::Restore,
+        "CMD_MIN_WINDOW" => Command::Minimize,
+        "CMD_POPUPMENU_STREAM_SELECT" => Command::ToggleSubtitle,
+        // Playlist / attached-window list buttons (bottom-right hamburger
+        // and the small list icon). These were unmapped, so the buttons
+        // looked alive but did nothing.
+        "ID_PLAYLIST_WINDOW"
+        | "CMD_ATTACH_WINDOW_OPEN"
+        | "CMD_ATTACH_WINDOW_CLOSE"
+        | "CMD_ATTACH_PLAYLIST"
+        | "CMD_USE_EXPLORER" => Command::TogglePlaylist,
+        "ID_CLOSED_CAPTION" => Command::ToggleSubtitle,
+        "CMD_POPUPMENU_VOD_QUALITY" => Command::Unknown("CMD_QUALITY".into()),
+        _ => return None,
+    })
+}
+
+/// Handle one mouse event; returns a command to execute.
+pub fn mouse_command(
+    ui: &Ui,
+    kind: MouseKind,
+    x: f64,
+    y: f64,
+    duration_ms: u64,
+    volume: i32,
+) -> Option<pot_core::commands::Command> {
+    use pot_core::commands::Command;
+    match kind {
+        MouseKind::LeftDown => match ui.hit(x, y)? {
+            SkinHit::Command(cmd) => skin_command(&cmd),
+            SkinHit::Seek(frac) => Some(Command::SeekAbsolute {
+                ms: (frac as f64 * duration_ms.max(1) as f64) as u64,
+            }),
+            SkinHit::Volume(frac) => Some(Command::SetVolume {
+                percent: (frac * 100.0).round() as i32,
+            }),
+        },
+        MouseKind::Wheel(delta) => {
+            if delta > 0.0 {
+                Some(Command::VolumeUp)
+            } else if delta < 0.0 {
+                Some(Command::VolumeDown)
+            } else {
+                None
+            }
+        }
+        _ => {
+            let _ = volume;
+            None
+        }
+    }
+}

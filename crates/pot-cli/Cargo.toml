@@ -1,0 +1,35 @@
+[package]
+name = "pot-cli"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "pot: command-line player/transcoder matching PotMPV's command-line surface (open, playlist, info, convert, codecs)"
+
+[[bin]]
+name = "pot"
+path = "src/main.rs"
+
+[features]
+# The GUI playback path is on by default: `pot play --gui file` opens a real
+# window. Everything still builds headlessly because the window is only
+# created when the flag is passed.
+default = ["gui", "ffmpeg-backend"]
+# Route probing/transcoding/decoding through the installed ffmpeg/ffprobe
+# binaries (required for video playback).
+ffmpeg-backend = ["pot-media/ffmpeg"]
+# Real windowed playback: minifb surface + software YUV->RGB present.
+gui = ["dep:pot-gui", "pot-gui/window", "pot-media/ffmpeg"]
+
+[dependencies]
+pot-core = { path = "../pot-core" }
+pot-media = { path = "../pot-media" }
+pot-audio = { path = "../pot-audio" }
+pot-encode = { path = "../pot-encode" }
+pot-gui = { path = "../pot-gui", optional = true }
+pot-subs = { path = "../pot-subs" }
+pot-skin = { path = "../pot-skin" }
+pot-db = { path = "../pot-db" }
+image = { version = "0.25", default-features = false, features = ["png"] }
+ab_glyph = "0.2"
+libloading = "0.8"
+toml.workspace = true

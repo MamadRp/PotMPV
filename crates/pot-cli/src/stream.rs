@@ -1,0 +1,367 @@
+//! Stream URL handling.
+//!
+//! Plain HTTP(S)/HLS/RTSP URLs go straight to ffmpeg. Web pages from the
+//! usual video sites are resolved to a media URL with `yt-dlp` when it is
+//! installed (PotMPV shells out to its own download modules for the same
+//! job). Direct links never touch yt-dlp.
+
+use std::process::Command;
+
+/// Schemes the player can hand to ffmpeg without a local file.
+pub fn is_url(text: &str) -> bool {
+    let lower = text.to_ascii_lowercase();
+    [
+        "http://", "https://", "rtsp://", "rtmp://", "rtmps://", "udp://", "tcp://", "mms://",
+        "mmsh://",
+    ]
+    .iter()
+    .any(|prefix| lower.starts_with(prefix))
+}
+
+/// Preferred yt-dlp binary: a user-installed fresh copy beats the
+/// distro one (extractors rot fast; YouTube breaks old versions).
+pub fn ytdlp_path() -> String {
+    if let Ok(tool) = std::env::var("POT_YTDLP") {
+        return tool;
+    }
+    if let Some(home) = std::env::var_os("HOME") {
+        let local = std::path::Path::new(&home).join(".local/bin/yt-dlp");
+        if local.is_file() {
+            return local.to_string_lossy().into_owned();
+        }
+    }
+    "yt-dlp".to_string()
+}
+
+#[allow(dead_code)]
+pub fn needs_extractor(url: &str) -> bool {
+    let lower = url.to_ascii_lowercase();
+    [
+        "youtube.com",
+        "youtu.be",
+        "vimeo.com",
+        "dailymotion.com",
+        "twitch.tv",
+        "soundcloud.com",
+        "bilibili.com",
+        "rumble.com",
+        "odysee.com",
+        "nicovideo.jp",
+        "vk.com/video",
+    ]
+    .iter()
+    .any(|host| lower.contains(host))
+}
+
+/// yt-dlp format selector for a requested quality. Single-file formats are
+/// preferred so the resolved URL already carries audio; separate video+audio
+/// URLs would need ffmpeg merging.
+#[allow(dead_code)]
+pub fn format_for(quality: &str) -> String {
+    let quality = quality.trim().to_ascii_lowercase();
+    let quality = quality.strip_suffix('p').unwrap_or(&quality);
+    match quality {
+        "" | "best" => "b[ext=mp4]/b".to_string(),
+        "worst" => "w[ext=mp4]/w".to_string(),
+        q if q.chars().all(|c| c.is_ascii_digit()) => {
+            format!("b[height<={q}][ext=mp4]/b[height<={q}]/b")
+        }
+        _ => "b[height<=1080][ext=mp4]/b[height<=1080]/b".to_string(),
+    }
+}
+
+/// True for the quality names accepted by `--quality`.
+pub fn valid_quality(quality: &str) -> bool {
+    let q = quality.trim().to_ascii_lowercase();
+    let q = q.strip_suffix('p').unwrap_or(&q);
+    matches!(q, "best" | "worst")
+        || (!q.is_empty() && q.len() <= 4 && q.chars().all(|c| c.is_ascii_digit()))
+}
+
+/// Resolve a page URL to a direct stream URL. Returns the input unchanged
+/// when it is already direct, when yt-dlp is missing, or when extraction
+/// fails — ffmpeg then gets its own chance at the URL.
+#[allow(dead_code)]
+pub fn resolve(url: &str, quality: &str) -> String {
+    if !is_url(url) || !needs_extractor(url) {
+        return url.to_string();
+    }
+    let tool = ytdlp_path();
+    let format = std::env::var("POT_YTDLP_FORMAT").unwrap_or_else(|_| format_for(quality));
+    let output = Command::new(&tool)
+        .args([
+            "--no-playlist",
+            "--no-warnings",
+            "-f",
+            &format,
+            "-g",
+            "--",
+            url,
+        ])
+        .output();
+    let Ok(output) = output else {
+        eprintln!("pot: yt-dlp not found; passing the URL to ffmpeg directly");
+        return url.to_string();
+    };
+    if !output.status.success() {
+        let err = String::from_utf8_lossy(&output.stderr);
+        let line = err.lines().last().unwrap_or("unknown error");
+        eprintln!("pot: yt-dlp could not resolve the page ({line}); trying the URL directly");
+        return url.to_string();
+    }
+    let text = String::from_utf8_lossy(&output.stdout);
+    match text.lines().map(str::trim).find(|l| !l.is_empty()) {
+        Some(direct) => {
+            eprintln!("pot: stream resolved via yt-dlp");
+            direct.to_string()
+        }
+        None => url.to_string(),
+    }
+}
+
+/// A short label for OSD/title use: the original page/file name rather than
+/// a resolved CDN URL with tokens and query strings.
+pub fn display_name(original: &str) -> String {
+    if !is_url(original) {
+        return std::path::Path::new(original)
+            .file_name()
+            .map(|s| s.to_string_lossy().into_owned())
+            .unwrap_or_else(|| original.to_string());
+    }
+    let host = original
+        .split("://")
+        .nth(1)
+        .unwrap_or(original)
+        .split('/')
+        .next()
+        .unwrap_or(original);
+    format!("{host} (stream)")
+}
+
+/// Live state of a background stream download (yt-dlp writing straight
+/// to disk; nothing is buffered in RAM, so multi-GB films are fine and
+/// `--continue` resumes the `.part` file after an interruption).
+#[derive(Debug, Clone, Default)]
+pub struct DownloadState {
+    /// Source URL, so the seek bar can show this download's progress
+    /// when the same stream is playing.
+    pub url: String,
+    pub percent: Option<f64>,
+    pub speed: String,
+    pub eta: String,
+    pub file: Option<String>,
+    pub error: Option<String>,
+    pub finished: bool,
+}
+
+pub type SharedDownload = std::sync::Arc<std::sync::Mutex<DownloadState>>;
+
+/// Parse one yt-dlp progress line:
+/// `[download]  12.3% of  1.40GiB at    2.40MiB/s ETA 08:31`
+pub fn parse_progress(line: &str) -> Option<(f64, String, String)> {
+    let line = line.trim();
+    if !line.starts_with("[download]") || !line.contains('%') {
+        return None;
+    }
+    let pct: f64 = line
+        .split('%')
+        .next()?
+        .rsplit(char::is_whitespace)
+        .next()?
+        .parse()
+        .ok()?;
+    let speed = line
+        .split(" at ")
+        .nth(1)
+        .map(|rest| rest.split_whitespace().next().unwrap_or("").to_string())
+        .unwrap_or_default();
+    let eta = line
+        .split(" ETA ")
+        .nth(1)
+        .map(|rest| rest.split_whitespace().next().unwrap_or("").to_string())
+        .unwrap_or_default();
+    Some((pct, speed, eta))
+}
+
+/// Human network rate for the bottom bar, e.g. `2.4 MB/s`.
+pub fn format_rate(bytes_per_sec: f64) -> String {
+    if bytes_per_sec >= 1_000_000.0 {
+        format!("{:.1} MB/s", bytes_per_sec / 1_000_000.0)
+    } else if bytes_per_sec >= 1_000.0 {
+        format!("{:.0} KB/s", bytes_per_sec / 1_000.0)
+    } else {
+        format!("{:.0} B/s", bytes_per_sec.max(0.0))
+    }
+}
+
+/// Start downloading `url` into `dir` in a background thread. The file
+/// name comes from the stream title; progress lands in the shared state.
+pub fn start_download(url: &str, dir: &std::path::Path) -> SharedDownload {
+    let state: SharedDownload = std::sync::Arc::new(std::sync::Mutex::new(DownloadState {
+        url: url.to_string(),
+        ..DownloadState::default()
+    }));
+    let shared = state.clone();
+    let url = url.to_string();
+    let dir = dir.to_path_buf();
+    std::thread::spawn(move || {
+        let _ = std::fs::create_dir_all(&dir);
+        let tool = ytdlp_path();
+        let template = dir
+            .join("%(title).180B [%(id)s].%(ext)s")
+            .to_string_lossy()
+            .into_owned();
+        let child = Command::new(&tool)
+            .args([
+                "--newline",
+                "--no-playlist",
+                "--continue",
+                "--no-warnings",
+                "-f",
+                "bv*+ba/b",
+                "--merge-output-format",
+                "mkv",
+                "-o",
+                &template,
+                "--print",
+                "after_move:filepath",
+                "--",
+                &url,
+            ])
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped())
+            .spawn();
+        let mut child = match child {
+            Ok(c) => c,
+            Err(e) => {
+                let mut st = shared.lock().unwrap();
+                st.error = Some(format!("yt-dlp not available: {e}"));
+                st.finished = true;
+                return;
+            }
+        };
+        // Drain stderr in parallel so a chatty yt-dlp cannot block on a
+        // full pipe while we read stdout.
+        let err_thread = child.stderr.take().map(|stderr| {
+            std::thread::spawn(move || {
+                use std::io::Read;
+                let mut text = String::new();
+                let _ = std::io::BufReader::new(stderr).read_to_string(&mut text);
+                text.lines().last().unwrap_or("").to_string()
+            })
+        });
+        if let Some(stdout) = child.stdout.take() {
+            use std::io::BufRead;
+            for line in std::io::BufReader::new(stdout)
+                .lines()
+                .map_while(Result::ok)
+            {
+                let line = line.trim().to_string();
+                if line.is_empty() {
+                    continue;
+                }
+                let mut st = shared.lock().unwrap();
+                if let Some((pct, speed, eta)) = parse_progress(&line) {
+                    st.percent = Some(pct);
+                    if !speed.is_empty() {
+                        st.speed = speed;
+                    }
+                    st.eta = eta;
+                } else if std::path::Path::new(&line).is_file() {
+                    // `--print after_move:filepath` final path.
+                    st.file = Some(line);
+                } else if let Some(dest) = line.strip_prefix("[download] Destination: ") {
+                    st.file = Some(dest.trim().to_string());
+                } else if line.contains("has already been downloaded") {
+                    if let Some(path) = line.strip_prefix("[download] ") {
+                        st.file = Some(
+                            path.trim_end_matches(" has already been downloaded")
+                                .trim()
+                                .to_string(),
+                        );
+                    }
+                    st.percent = Some(100.0);
+                }
+            }
+        }
+        let last_err = err_thread.and_then(|t| t.join().ok()).unwrap_or_default();
+        let status = child.wait();
+        let mut st = shared.lock().unwrap();
+        st.finished = true;
+        match status {
+            Ok(s) if s.success() => {
+                st.percent = Some(100.0);
+                // Merged output renames .webm/.mp4 parts to .mkv.
+                if let Some(file) = st.file.clone() {
+                    if !std::path::Path::new(&file).is_file() {
+                        let mkv = std::path::Path::new(&file).with_extension("mkv");
+                        if mkv.is_file() {
+                            st.file = Some(mkv.to_string_lossy().into_owned());
+                        }
+                    }
+                }
+            }
+            _ => {
+                st.error = Some(if last_err.is_empty() {
+                    "download failed".to_string()
+                } else {
+                    last_err
+                });
+            }
+        }
+    });
+    state
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn recognises_urls_and_files() {
+        assert!(is_url("https://example.com/a.m3u8"));
+        assert!(is_url("rtsp://cam/live"));
+        assert!(!is_url("/tmp/movie.mkv"));
+        assert!(!is_url("C:\\movie.mkv"));
+    }
+
+    #[test]
+    fn quality_selects_single_file_format() {
+        assert_eq!(format_for("best"), "b[ext=mp4]/b");
+        assert_eq!(format_for("worst"), "w[ext=mp4]/w");
+        assert_eq!(
+            format_for("1080"),
+            "b[height<=1080][ext=mp4]/b[height<=1080]/b"
+        );
+        assert_eq!(
+            format_for("720p"),
+            "b[height<=720][ext=mp4]/b[height<=720]/b"
+        );
+        assert!(valid_quality("best"));
+        assert!(valid_quality("2160"));
+        assert!(valid_quality("480p"));
+        assert!(!valid_quality("ultra"));
+        assert!(!valid_quality(""));
+    }
+
+    #[test]
+    fn parses_ytdlp_progress() {
+        let (pct, speed, eta) =
+            parse_progress("[download]  12.3% of  1.40GiB at    2.40MiB/s ETA 08:31").unwrap();
+        assert!((pct - 12.3).abs() < 0.01);
+        assert_eq!(speed, "2.40MiB/s");
+        assert_eq!(eta, "08:31");
+        assert!(parse_progress("[youtube] Extracting URL").is_none());
+        assert_eq!(format_rate(2_400_000.0), "2.4 MB/s");
+        assert_eq!(format_rate(850_000.0), "850 KB/s");
+    }
+
+    #[test]
+    fn display_name_hides_tokens() {
+        assert_eq!(
+            display_name("https://cdn.example.com/live.m3u8?token=secret"),
+            "cdn.example.com (stream)"
+        );
+        assert_eq!(display_name("/media/film.mkv"), "film.mkv");
+    }
+}

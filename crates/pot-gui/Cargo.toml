@@ -1,0 +1,20 @@
+[package]
+name = "pot-gui"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "GUI layer: input mapping (PotMPV hotkeys), OSD/status model, frame presentation sink, and an optional minifb window backend"
+
+[features]
+default = []
+# Real OS window via winit + wgpu (Vulkan/GL on Linux). Off by default so
+# the workspace builds and tests headlessly on any machine.
+window = ["dep:winit", "dep:wgpu", "dep:pollster", "dep:bytemuck", "dep:x11-dl"]
+
+[dependencies]
+pot-core = { path = "../pot-core" }
+winit = { version = "0.28", optional = true }
+wgpu = { version = "0.17", optional = true }
+pollster = { version = "0.3", optional = true }
+bytemuck = { version = "1", features = ["derive"], optional = true }
+x11-dl = { version = "2.21", optional = true }
