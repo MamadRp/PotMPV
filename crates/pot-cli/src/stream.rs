@@ -112,6 +112,42 @@ pub fn is_youtube(url: &str) -> bool {
     lower.contains("youtube.com") || lower.contains("youtu.be")
 }
 
+/// True for Telegram post links (t.me / telegram.me / telegram.dog).
+pub fn is_telegram(url: &str) -> bool {
+    let lower = url.trim().to_ascii_lowercase();
+    let rest = lower
+        .strip_prefix("https://")
+        .or_else(|| lower.strip_prefix("http://"))
+        .unwrap_or(&lower);
+    let host = rest.split('/').next().unwrap_or("");
+    matches!(host, "t.me" | "www.t.me" | "telegram.me" | "www.telegram.me" | "telegram.dog" | "www.telegram.dog")
+}
+
+/// Normalise a pasted link: bare `t.me/channel/123` gets a scheme, and
+/// Telegram variants (telegram.me, /s/ preview, ?single, ?embed=1) all
+/// become the canonical `https://t.me/<channel>/<id>` that yt-dlp's
+/// telegram:embed extractor understands. Public posts need no login,
+/// no cookies and no browser access. Private `t.me/c/...` links are
+/// left untouched (they cannot work without an account).
+pub fn normalize_url(text: &str) -> String {
+    let text = text.trim();
+    if is_telegram(text) {
+        let rest = text
+            .strip_prefix("https://")
+            .or_else(|| text.strip_prefix("http://"))
+            .unwrap_or(text);
+        let path = rest.splitn(2, '/').nth(1).unwrap_or("");
+        let path = path.split(['?', '#']).next().unwrap_or("");
+        let parts: Vec<&str> = path.split('/').filter(|p| !p.is_empty()).collect();
+        let parts: &[&str] = if parts.first() == Some(&"s") { &parts[1..] } else { &parts };
+        if parts.len() >= 2 && parts[0] != "c" && parts[1].chars().all(|c| c.is_ascii_digit()) {
+            return format!("https://t.me/{}/{}", parts[0], parts[1]);
+        }
+        return format!("https://t.me/{path}");
+    }
+    text.to_string()
+}
+
 /// Schemes the player can hand to ffmpeg without a local file.
 pub fn is_url(text: &str) -> bool {
     let lower = text.to_ascii_lowercase();
@@ -153,6 +189,9 @@ pub fn needs_extractor(url: &str) -> bool {
         "odysee.com",
         "nicovideo.jp",
         "vk.com/video",
+        "t.me/",
+        "telegram.me/",
+        "telegram.dog/",
     ]
     .iter()
     .any(|host| lower.contains(host))
@@ -188,6 +227,8 @@ pub fn valid_quality(quality: &str) -> bool {
 /// fails — ffmpeg then gets its own chance at the URL.
 #[allow(dead_code)]
 pub fn resolve(url: &str, quality: &str) -> String {
+    let normalized = normalize_url(url);
+    let url = normalized.as_str();
     if !is_url(url) || !needs_extractor(url) {
         return url.to_string();
     }
@@ -237,6 +278,11 @@ pub fn display_name(original: &str) -> String {
             .file_name()
             .map(|s| s.to_string_lossy().into_owned())
             .unwrap_or_else(|| original.to_string());
+    }
+    if is_telegram(original) {
+        let norm = normalize_url(original);
+        let tail = norm.strip_prefix("https://t.me/").unwrap_or(&norm);
+        return format!("Telegram @{tail}");
     }
     let host = original
         .split("://")
@@ -307,6 +353,8 @@ pub fn format_rate(bytes_per_sec: f64) -> String {
 /// Start downloading `url` into `dir` in a background thread. The file
 /// name comes from the stream title; progress lands in the shared state.
 pub fn start_download(url: &str, dir: &std::path::Path) -> SharedDownload {
+    let normalized = normalize_url(url);
+    let url = normalized.as_str();
     let state: SharedDownload = std::sync::Arc::new(std::sync::Mutex::new(DownloadState {
         url: url.to_string(),
         ..DownloadState::default()
@@ -469,6 +517,27 @@ mod tests {
         assert!(parse_progress("[youtube] Extracting URL").is_none());
         assert_eq!(format_rate(2_400_000.0), "2.4 MB/s");
         assert_eq!(format_rate(850_000.0), "850 KB/s");
+    }
+
+    #[test]
+    fn telegram_links_normalise() {
+        assert!(is_telegram("https://t.me/europa_press/613"));
+        assert!(is_telegram("t.me/europa_press/613"));
+        assert!(!is_telegram("https://example.com/t.me/x/1"));
+        assert_eq!(normalize_url("t.me/europa_press/613"), "https://t.me/europa_press/613");
+        assert_eq!(
+            normalize_url("https://telegram.me/s/europa_press/613?single"),
+            "https://t.me/europa_press/613"
+        );
+        assert_eq!(
+            normalize_url("https://t.me/europa_press/613?embed=1"),
+            "https://t.me/europa_press/613"
+        );
+        assert!(needs_extractor("https://t.me/europa_press/613"));
+        assert_eq!(
+            display_name("https://t.me/europa_press/613"),
+            "Telegram @europa_press/613"
+        );
     }
 
     #[test]

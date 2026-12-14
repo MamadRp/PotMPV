@@ -42,7 +42,8 @@ PotPlayer's interface and behaviour.
 
 - **Real 60 fps playback** — libmpv with hardware decode
   (`hwdec=auto-safe`, VA-API), Vulkan presentation, mpv's audio clock.
-- **Streaming** — open a YouTube or other web URL and play it directly
+- **Streaming** — open a YouTube, Telegram (`t.me/...`) or other web URL
+  and play it directly
   (resolved with `yt-dlp` when installed), with a read-ahead cache
   (30 s by default, adjustable 10–300 s).
 - **Download while you watch** — save the full stream to a folder you
@@ -122,6 +123,14 @@ files, bookmarks, resume), and `pot-cli` (the `pot` binary).
 MIT for PotMPV's own code — see [LICENSE](LICENSE). mpv/libmpv and
 FFmpeg keep their own licences (GPL/LGPL family); details in LICENSE.
 
+
+## Telegram playback (public posts, no login)
+
+Paste a public Telegram post link (`https://t.me/channel/123`) into
+Open URL and it plays right in the player; Download stream saves it to
+a folder you pick. No Telegram account, no login, no cookies — public
+posts only (private channels/groups need an account, so those links
+show an error and the window stays open).
 
 ## YouTube streaming (no login, no cookies)
 

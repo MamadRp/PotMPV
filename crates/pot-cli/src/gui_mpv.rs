@@ -54,8 +54,8 @@ pub fn run(
     db: Option<&pot_db::MediaDb>,
     deadline: Option<Instant>,
 ) -> Result<(), String> {
-    let mut files = files.to_vec();
-    let mut originals = originals.to_vec();
+    let mut files: Vec<String> = files.iter().map(|f| crate::stream::normalize_url(f)).collect();
+    let mut originals: Vec<String> = originals.iter().map(|f| crate::stream::normalize_url(f)).collect();
     let parent = window
         .xlib_window()
         .ok_or_else(|| "engine: window has no X11 handle".to_string())?;
@@ -159,6 +159,7 @@ pub fn run(
                 failures = 0;
                 let start = files.len();
                 for path in list {
+                    let path = crate::stream::normalize_url(&path);
                     if crate::stream::is_url(&path) {
                         // Page URLs go to the mpv ytdl_hook as-is; direct
                         // media URLs play straight through.
@@ -2560,13 +2561,13 @@ pub(crate) fn pick_url() -> Option<String> {
         .args([
             "--entry",
             "--title=Open URL",
-            "--text=Paste a stream or video page URL:",
+            "--text=Paste a stream, YouTube or Telegram (t.me) link:",
             "--width=520",
         ])
         .output()
     {
         if out.status.success() {
-            let url = String::from_utf8_lossy(&out.stdout).trim().to_string();
+            let url = crate::stream::normalize_url(&String::from_utf8_lossy(&out.stdout));
             if crate::stream::is_url(&url) {
                 return Some(url);
             }
@@ -2578,7 +2579,7 @@ pub(crate) fn pick_url() -> Option<String> {
         .output()
     {
         if out.status.success() {
-            let url = String::from_utf8_lossy(&out.stdout).trim().to_string();
+            let url = crate::stream::normalize_url(&String::from_utf8_lossy(&out.stdout));
             if crate::stream::is_url(&url) {
                 return Some(url);
             }
