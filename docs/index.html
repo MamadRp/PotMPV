@@ -1,0 +1,122 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>PotMPV — Linux Video Player</title>
+<meta name="description" content="I missed PotPlayer on Linux, so I built my own player: PotMPV. PotPlayer inspired UI, mpv engine, written in Rust. Beta and full of bugs — please report them!">
+<link rel="icon" href="logo.svg" type="image/svg+xml">
+<style>
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  body {
+    font-family: -apple-system, "Segoe UI", Roboto, "DejaVu Sans", sans-serif;
+    background: radial-gradient(1100px 550px at 50% -10%, #26262e 0%, #101013 55%, #0b0b0d 100%);
+    color: #ececec; min-height: 100vh; line-height: 1.65;
+  }
+  .wrap { max-width: 880px; margin: 0 auto; padding: 56px 22px 72px; text-align: center; }
+  .logo { width: 148px; height: 148px; filter: drop-shadow(0 14px 34px rgba(0,0,0,.65)); }
+  h1 { font-size: 64px; letter-spacing: .5px; margin-top: 18px; }
+  .tag { font-size: 21px; color: #a9a9b3; margin-top: 6px; }
+  .badges { margin-top: 20px; display: flex; gap: 8px; justify-content: center; flex-wrap: wrap; }
+  .badge { border: 1px solid #34343d; background: #17171c; color: #c9c9d1;
+           padding: 4px 14px; border-radius: 999px; font-size: 13.5px; }
+  .badge.beta { border-color: #8a5a12; color: #f2b632; }
+  .story { max-width: 680px; margin: 34px auto 0; font-size: 17.5px; color: #d6d6dd; }
+  .story p + p { margin-top: 14px; }
+  .buttons { margin-top: 38px; display: flex; gap: 14px; justify-content: center; flex-wrap: wrap; }
+  .btn { display: inline-block; text-decoration: none; font-weight: 700; font-size: 17px;
+         padding: 15px 32px; border-radius: 12px; transition: transform .12s ease, background .12s ease; }
+  .btn:hover { transform: translateY(-2px); }
+  .btn.download { background: #f2b632; color: #16130a; box-shadow: 0 10px 28px rgba(242,182,50,.25); }
+  .btn.download:hover { background: #ffc44d; }
+  .btn.ghost { background: #1b1b21; color: #ececec; border: 1px solid #34343d; }
+  .btn.ghost:hover { background: #23232b; }
+  .install { max-width: 680px; margin: 26px auto 0; text-align: left; }
+  .install code { display: block; background: #141419; border: 1px solid #2a2a33; border-radius: 10px;
+                  padding: 14px 18px; font-size: 14.5px; color: #c9e7c9; overflow-x: auto; white-space: nowrap; }
+  .warn { max-width: 680px; margin: 34px auto 0; background: rgba(242,182,50,.07);
+          border: 1px solid rgba(242,182,50,.45); border-radius: 14px; padding: 20px 24px; font-size: 16px; }
+  .warn strong { color: #f2b632; }
+  .warn a { color: #f2b632; }
+  h2 { font-size: 30px; margin: 58px 0 22px; }
+  .features { display: grid; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr));
+              gap: 14px; text-align: left; }
+  .card { background: #15151a; border: 1px solid #282832; border-radius: 14px; padding: 20px 22px; }
+  .card h3 { font-size: 17px; margin-bottom: 7px; }
+  .card p { font-size: 14.5px; color: #a9a9b3; }
+  footer { margin-top: 64px; color: #7c7c87; font-size: 14px; }
+  footer a { color: #a9a9b3; }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <img class="logo" src="logo.svg" alt="PotMPV logo">
+  <h1>PotMPV</h1>
+  <p class="tag">Linux Video Player</p>
+  <div class="badges">
+    <span class="badge beta">Beta — full of bugs</span>
+    <span class="badge">Rust</span>
+    <span class="badge">mpv engine</span>
+    <span class="badge">Linux</span>
+    <span class="badge">MIT</span>
+  </div>
+
+  <div class="story">
+    <p>I missed PotPlayer on Linux, so I built my own player.</p>
+    <p>PotMPV is inspired by PotPlayer in UI only; the playback engine is
+       built on <a href="https://mpv.io" style="color:#f2b632">mpv</a>, and the
+       whole thing is written in Rust. mpv is a great player with a bad UI —
+       I think this is the right balance.</p>
+  </div>
+
+  <div class="buttons">
+    <a class="btn download" href="https://github.com/MamadRp/PotMPV/releases/latest">⬇ Download .deb</a>
+    <a class="btn ghost" href="https://github.com/MamadRp/PotMPV">View on GitHub</a>
+  </div>
+
+  <div class="install">
+    <code>sudo apt install ./potmpv_0.1.0-beta_amd64.deb</code>
+  </div>
+
+  <div class="warn">
+    <strong>🐛 Beta version — full of problems and bugs.</strong><br>
+    Found a problem? Please tell me! Report every bug through
+    <a href="https://github.com/MamadRp/PotMPV/issues">GitHub Issues</a> —
+    and to the experts and pros out there: I especially want to hear from you.
+    Point out my mistakes; your criticism is exactly how PotMPV becomes great. 🙏
+  </div>
+
+  <h2>Features</h2>
+  <div class="features">
+    <div class="card"><h3>▶ Real 60 fps playback</h3>
+      <p>libmpv with hardware decode (VA-API) and Vulkan presentation.</p></div>
+    <div class="card"><h3>🌐 Streaming</h3>
+      <p>Open a YouTube or other web URL and play it directly, with a
+         read-ahead buffer that downloads ahead while you watch.</p></div>
+    <div class="card"><h3>⬇ Download while you watch</h3>
+      <p>Save the full stream to a folder you pick, with live progress
+         and a network speed readout.</p></div>
+    <div class="card"><h3>🎚 Buffered seek bar</h3>
+      <p>See exactly how much is already downloaded under the seek bar.</p></div>
+    <div class="card"><h3>📋 Playlist &amp; browser</h3>
+      <p>Add, remove and reorder items, drag &amp; drop files, built-in
+         file browser tab.</p></div>
+    <div class="card"><h3>💬 Subtitles</h3>
+      <p>SRT/VTT/ASS and embedded tracks, external files by menu or
+         drag &amp; drop, correct Persian/Arabic RTL shaping.</p></div>
+    <div class="card"><h3>🔊 Audio &amp; sync</h3>
+      <p>Track selection, audio/subtitle sync in milliseconds, volume
+         normalization.</p></div>
+    <div class="card"><h3>ℹ Codec boxes</h3>
+      <p>Video/audio codec, channels and hardware vs software decode,
+         fed by real engine data.</p></div>
+  </div>
+
+  <footer>
+    Built by me, <a href="https://github.com/MamadRp">MamadRp</a> ·
+    <a href="https://github.com/MamadRp/PotMPV">Source code</a> ·
+    <a href="https://github.com/MamadRp/PotMPV/issues">Report a bug</a>
+  </footer>
+</div>
+</body>
+</html>
