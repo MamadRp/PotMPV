@@ -693,7 +693,7 @@ fn draw_center_logo(frame: &mut [u32], w: usize, h: usize, video: Rect) {
     let x0 = 0i32;
     let y0 = video.y;
     let x1 = w as i32;
-    let y1 = (video.y + video.h as i32 + 10).min(h as i32);
+    let y1 = (video.y + video.h as i32).min(h as i32);
     let cx = w as f32 / 2.0;
     let cy = video.y as f32 + video.h as f32 / 2.0;
     let glow_r = (video.w as f32 * 0.55).max(300.0);

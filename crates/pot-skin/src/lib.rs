@@ -813,6 +813,8 @@ pub struct SkinRenderer {
     hidden_cmds: HashSet<String>,
     /// Physical pixels per skin pixel (desktop DPI scale).
     scale: f32,
+    /// Inside the bottom bar: fixed original size, never DPI-scaled.
+    fixed_bottom: bool,
 }
 
 /// Bottom-right option buttons removed by user order (2026-12-14): the
@@ -859,6 +861,7 @@ impl SkinRenderer {
             hover: None,
             hidden_cmds: HashSet::new(),
             scale: 1.0,
+            fixed_bottom: false,
         };
         renderer.rebuild();
         renderer
@@ -896,15 +899,24 @@ impl SkinRenderer {
     }
 
     fn px(&self, value: u32) -> u32 {
+        if self.fixed_bottom {
+            return value.max(1);
+        }
         ((value as f32) * self.scale).round().max(1.0) as u32
     }
 
     /// Like `px`, but keeps 0 as "no minimum".
     fn px_min(&self, value: u32) -> u32 {
+        if self.fixed_bottom {
+            return value;
+        }
         (value as f32 * self.scale).round() as u32
     }
 
     fn mpx(&self, value: i32) -> i32 {
+        if self.fixed_bottom {
+            return value;
+        }
         (value as f32 * self.scale).round() as i32
     }
 
@@ -1001,7 +1013,7 @@ impl SkinRenderer {
             h: self.height,
         };
         let widgets = self.layout.widgets.clone();
-        self.layout_children(&widgets, root, &mut chrome);
+        self.layout_children(&widgets, root, &mut chrome, false);
         self.flatten_seek_row(&mut chrome);
         // A skin with no explicit video cut-out gets the whole surface.
         if !self.layout.video_contain {
@@ -1091,18 +1103,21 @@ impl SkinRenderer {
     fn dock_height(&self, widget: &Widget) -> u32 {
         let h = widget.height();
         if matches!(widget.is_dock(), Some("bottom")) {
+            // Fixed original heights at any window size / DPI scale:
+            // seek row 22px, transport row 34px, never scaled.
             if h == 40 {
-                return self.px(34);
+                return 34;
             }
             if h == 22 || h == 25 {
-                return self.px(22);
+                return 22;
             }
+            return h;
         }
         self.px(h)
     }
 
     #[allow(unused_assignments)]
-    fn layout_children(&mut self, widgets: &[Widget], parent: Rect, canvas: &mut [u32]) {
+    fn layout_children(&mut self, widgets: &[Widget], parent: Rect, canvas: &mut [u32], fixed: bool) {
         // Widgets removed by policy, hidden at runtime (empty codec
         // boxes), and the spacer layouts that only separated removed
         // bottom-right buttons.
@@ -1134,6 +1149,7 @@ impl SkinRenderer {
         let mut left = 0i32;
         let mut right = 0i32;
         for (wi, widget) in widgets.iter().enumerate() {
+            self.fixed_bottom = fixed;
             if skip[wi] || widget.hidden || parent.w < self.px_min(widget.min_parent_width) {
                 continue;
             }
@@ -1177,6 +1193,7 @@ impl SkinRenderer {
         let mut right_cursor = parent.right();
 
         for (wi, widget) in widgets.iter().enumerate() {
+            self.fixed_bottom = fixed;
             if skip[wi] || widget.hidden || parent.w < self.px_min(widget.min_parent_width) {
                 continue;
             }
@@ -1332,7 +1349,7 @@ impl SkinRenderer {
                 // original: the bar margins are a 3-slice inset for the
                 // art, not padding for the controls.
                 let child_parent = if full_bleed { paint_rect } else { rect };
-                self.layout_children(&widget.children, child_parent, canvas);
+                self.layout_children(&widget.children, child_parent, canvas, fixed || matches!(widget.is_dock(), Some("bottom")));
             }
         }
     }
@@ -2245,5 +2262,16 @@ mod tests {
             Some(SkinHit::Command("CMD_ATTACH_WINDOW_OPEN".into()))
         );
         assert_eq!(r.hit_test(60, 85), None);
+    }
+
+    #[test]
+    fn bottom_bar_fixed_height_at_any_scale() {
+        let xml = "<Skin><MainSkinArea Image='Main.png'><Control><Static Align='Bottom' Height='40' Width='100'><Button Align='Left' Width='41' Height='40' CmdID='CMD_MEDIA_PLAY' /></Static><Static Align='Bottom' Height='25' Width='100' /><Static Align='Client' Contain='CMD_VIDEO_WINDOW' /></Control></MainSkinArea></Skin>";
+        let pkg = SkinPackage::from_reader(std::io::Cursor::new(zip_bytes())).unwrap();
+        let mut r = SkinRenderer::new(pkg, SkinLayout::parse(xml).unwrap(), 1667, 938);
+        r.set_scale(2.0);
+        // Seek 22 + transport 34 = 56 fixed, even at 200% DPI.
+        assert_eq!(r.video_rect().h, 938 - 56);
+        assert_eq!(r.play_rect.map(|b| (b.y, b.w, b.h)), Some((938 - 34, 41, 34)));
     }
 }
