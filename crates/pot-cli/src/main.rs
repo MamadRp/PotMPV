@@ -22,6 +22,7 @@ mod probe_args;
 mod record;
 mod skin_info;
 mod stream;
+mod telegram;
 mod text;
 mod ui;
 mod whisper_cmd;
@@ -45,6 +46,7 @@ COMMANDS:
     db <COMMAND>        Media library: recent, resume, bookmarks, playlists, stats
     record [OUTPUT]     Record the screen/game with ffmpeg (x11grab + PulseAudio)
     whisper <MEDIA>     Generate subtitles with whisper.cpp
+    telegram <COMMAND>  Telegram account: login (QR) | logout | status
     codecs              List encoder/decoder families the build supports
     config [PATH]       Print the effective configuration (TOML)
     version             Print version and build features
@@ -135,6 +137,7 @@ fn main() -> ExitCode {
         "db" => db_cmd::run(rest),
         "record" => record::run(rest),
         "whisper" => whisper_cmd::run(rest),
+        "telegram" => telegram_cmd(rest),
         "codecs" => {
             println!("{}", convert::codec_report());
             Ok(())
@@ -196,5 +199,84 @@ pub fn default_config_path() -> std::path::PathBuf {
             .unwrap_or_else(std::env::temp_dir)
             .join("pot")
             .join("config.toml")
+    }
+}
+
+
+fn telegram_cmd(args: &[String]) -> Result<(), String> {
+    match args.first().map(|s| s.as_str()) {
+        Some("status") => {
+            let cfg = telegram::load_api_config();
+            println!(
+                "api credentials: {}",
+                if cfg.is_some() { "configured" } else { "missing (see README)" }
+            );
+            println!(
+                "session file: {} ({})",
+                telegram::session_path().display(),
+                if telegram::has_session() { "present" } else { "none" }
+            );
+            if let Some(cfg) = cfg {
+                println!(
+                    "logged in: {}",
+                    if telegram::is_authorized(&cfg) { "yes" } else { "no" }
+                );
+            }
+            Ok(())
+        }
+        Some("logout") => {
+            let cfg = telegram::load_api_config()
+                .ok_or("no Telegram API credentials configured")?;
+            telegram::logout(&cfg)?;
+            println!("Logged out; session terminated and local file deleted.");
+            Ok(())
+        }
+        Some("login") => {
+            let cfg = telegram::load_api_config().ok_or(
+                "set POT_TG_API_ID/POT_TG_API_HASH or ~/.config/pot/telegram-api.toml first (my.telegram.org)",
+            )?;
+            println!("{}", telegram::TRUST_TEXT);
+            let (tx, rx) = std::sync::mpsc::channel::<Result<String, String>>();
+            telegram::qr_login(cfg, move |event| match event {
+                telegram::LoginEvent::Qr(url) => {
+                    println!("Scan this QR with Telegram (Settings > Devices > Link Desktop Device):");
+                    if let Ok(code) = qrcode::QrCode::new(url.as_bytes()) {
+                        println!(
+                            "{}",
+                            code.render::<qrcode::render::unicode::Dense1x2>()
+                                .quiet_zone(true)
+                                .build()
+                        );
+                    }
+                    Some(String::new())
+                }
+                telegram::LoginEvent::PasswordNeeded(hint) => {
+                    eprint!(
+                        "Two-step password{}: ",
+                        hint.map(|h| format!(" (hint: {h})")).unwrap_or_default()
+                    );
+                    let mut line = String::new();
+                    let _ = std::io::stdin().read_line(&mut line);
+                    Some(line)
+                }
+                telegram::LoginEvent::Done(name) => {
+                    let _ = tx.send(Ok(name));
+                    None
+                }
+                telegram::LoginEvent::Failed(e) => {
+                    let _ = tx.send(Err(e));
+                    None
+                }
+            });
+            match rx.recv() {
+                Ok(Ok(name)) => {
+                    println!("Logged in to Telegram as {name}. Session stays on this computer only.");
+                    Ok(())
+                }
+                Ok(Err(e)) => Err(e),
+                Err(_) => Err("login interrupted".into()),
+            }
+        }
+        _ => Err("usage: pot telegram login|logout|status".into()),
     }
 }

@@ -40,6 +40,8 @@ pub enum MenuAction {
     OpenFile,
     OpenUrl,
     DownloadUrl,
+    TelegramLogin,
+    TelegramLogout,
     TogglePlaylist,
     PlayPause,
     Stop,
@@ -128,6 +130,7 @@ pub struct MenuState {
     pub sub_shadow_offset: f32,
     pub sub_back_color: String,
     pub audio_normalize: bool,
+    pub telegram_logged_in: bool,
     pub audio_tracks: Vec<MenuChoice>,
     pub sub_tracks: Vec<MenuChoice>,
     pub chapters: Vec<MenuChoice>,
@@ -496,6 +499,19 @@ impl Menu {
                 entry_sc("Open File(s)...", MenuAction::OpenFile, false, "F3"),
                 entry("Open URL (stream)...".into(), MenuAction::OpenUrl, false),
                 entry("Download stream...".into(), MenuAction::DownloadUrl, false),
+                entry(
+                    if self.state.telegram_logged_in {
+                        "Telegram: log out".into()
+                    } else {
+                        "Telegram: log in (QR)...".into()
+                    },
+                    if self.state.telegram_logged_in {
+                        MenuAction::TelegramLogout
+                    } else {
+                        MenuAction::TelegramLogin
+                    },
+                    false,
+                ),
                 entry("Recent Files  ›".into(), MenuAction::ShowRecent, false),
                 entry(
                     "Load subtitle file...".into(),

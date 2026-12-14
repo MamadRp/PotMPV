@@ -2075,6 +2075,7 @@ fn menu_state(
         sub_shadow_offset: ctl.sub_shadow_offset,
         sub_back_color: ctl.sub_back_color.clone(),
         audio_normalize: ctl.audio_normalize,
+        telegram_logged_in: crate::telegram::has_session(),
         audio_tracks: track_choices(mpv, "audio"),
         sub_tracks: track_choices(mpv, "sub"),
         chapters: chapter_choices(mpv),
@@ -2163,14 +2164,68 @@ fn apply_menu_action(
             }
         }
         OpenUrl => match pick_url() {
-            Some(url) => Action::OpenFiles(vec![url]),
+            Some(url) => {
+                if crate::stream::is_telegram(&url) {
+                    match telegram_stream(&url) {
+                        Ok(local) => return Action::OpenFiles(vec![local]),
+                        Err(e) => show(mpv, &e),
+                    }
+                }
+                Action::OpenFiles(vec![url])
+            }
             None => Action::None,
         },
+        TelegramLogin => {
+            match telegram_login_dialog() {
+                Ok(name) => show(mpv, &format!("Telegram: logged in as {name}")),
+                Err(e) => show(mpv, &format!("Telegram login: {e}")),
+            }
+            Action::None
+        }
+        TelegramLogout => {
+            match crate::telegram::load_api_config() {
+                Some(cfg) => match crate::telegram::logout(&cfg) {
+                    Ok(()) => show(mpv, "Telegram: logged out, session deleted"),
+                    Err(e) => show(mpv, &format!("Telegram logout: {e}")),
+                },
+                None => show(mpv, "Telegram: not configured"),
+            }
+            Action::None
+        }
         DownloadUrl => {
             // If the current track is a stream, offer it first; the
             // dialog still lets the user paste any other link.
             let url = pick_url();
             match url.and_then(|u| pick_download_dir().map(|dir| (u, dir))) {
+                Some((url, dir)) if crate::stream::is_telegram(&url) && crate::telegram::has_session() => {
+                    if let Some(cfg) = crate::telegram::load_api_config() {
+                        let state = std::sync::Arc::new(std::sync::Mutex::new(
+                            crate::stream::DownloadState {
+                                url: url.clone(),
+                                ..Default::default()
+                            },
+                        ));
+                        downloads.push(state.clone());
+                        std::thread::spawn(move || {
+                            match crate::telegram::download(&cfg, &url, &dir, &state) {
+                                Ok(path) => {
+                                    if let Ok(mut s) = state.lock() {
+                                        s.percent = Some(100.0);
+                                        s.file = Some(path.display().to_string());
+                                        s.finished = true;
+                                    }
+                                }
+                                Err(e) => {
+                                    if let Ok(mut s) = state.lock() {
+                                        s.error = Some(e);
+                                        s.finished = true;
+                                    }
+                                }
+                            }
+                        });
+                        show(mpv, "Downloading from Telegram...");
+                    }
+                }
                 Some((url, dir)) => {
                     downloads.push(crate::stream::start_download(&url, &dir));
                     show(mpv, &format!("Downloading to {}", dir.display()));
@@ -2809,5 +2864,156 @@ pub(crate) fn resize_edge(x: f64, y: f64, width: usize, height: usize) -> Option
         (_, _, true, _) => Some(N),
         (_, _, _, true) => Some(S),
         _ => None,
+    }
+}
+
+/// If a Telegram session exists, resolve the link through the account
+/// (series documents, private channels) to a local range-stream URL.
+/// Without a session this errors and the caller falls back to the
+/// public no-login path.
+fn telegram_stream(url: &str) -> Result<String, String> {
+    if !crate::telegram::has_session() {
+        return Err("Telegram: public link (log in from Open menu for series files)".into());
+    }
+    let cfg = crate::telegram::load_api_config()
+        .ok_or("Telegram: API credentials missing")?;
+    let (local, file) = crate::telegram::stream_url(&cfg, url)?;
+    eprintln!(
+        "pot: telegram streaming {} ({:.1} MiB) via local range server",
+        file.name,
+        file.size as f64 / 1048576.0
+    );
+    Ok(local)
+}
+
+fn zenity_entry(title: &str, text: &str, hide: bool) -> Option<String> {
+    let mut args = vec!["--entry", "--title", title, "--text", text, "--width=560"];
+    if hide {
+        args.push("--hide-text");
+    }
+    let out = std::process::Command::new("zenity").args(&args).output().ok()?;
+    if out.status.success() {
+        let v = String::from_utf8_lossy(&out.stdout).trim().to_string();
+        if !v.is_empty() {
+            return Some(v);
+        }
+    }
+    None
+}
+
+fn zenity_info(title: &str, text: &str) {
+    let _ = std::process::Command::new("zenity")
+        .args(["--info", "--title", title, "--text", text, "--width=560"])
+        .output();
+}
+
+/// First login needs the user's own Telegram app credentials
+/// (my.telegram.org → API development tools). Explained honestly:
+/// PotMPV ships none, so nobody impersonates anyone else's app.
+fn ensure_api_config() -> Result<crate::telegram::ApiConfig, String> {
+    if let Some(cfg) = crate::telegram::load_api_config() {
+        return Ok(cfg);
+    }
+    zenity_info(
+        "Telegram login — one-time setup",
+        "Telegram requires every app to have its own API credentials.\n\
+         PotMPV ships none (embedding someone else's would impersonate\n\
+         their app and risk your account), so create yours once:\n\n\
+         1. Open my.telegram.org and log in\n\
+         2. API development tools → create an app (any name)\n\
+         3. Paste the api_id and api_hash in the next two dialogs\n\n\
+         They are stored only on this computer\n\
+         (~/.config/pot/telegram-api.toml, owner-only).",
+    );
+    let api_id: i32 = zenity_entry("Telegram api_id", "Paste your api_id (a number):", false)
+        .and_then(|v| v.parse().ok())
+        .ok_or("cancelled")?;
+    let api_hash = zenity_entry("Telegram api_hash", "Paste your api_hash:", true)
+        .ok_or("cancelled")?;
+    let cfg = crate::telegram::ApiConfig { api_id, api_hash };
+    crate::telegram::save_api_config(&cfg)?;
+    Ok(cfg)
+}
+
+/// QR login dialog: trust text + QR image, refreshed as tokens rotate.
+/// The user scans it themselves; PotMPV never sees a phone number/code.
+fn telegram_login_dialog() -> Result<String, String> {
+    let cfg = ensure_api_config()?;
+    let (tx, rx) = std::sync::mpsc::channel::<Result<String, String>>();
+    let (qr_tx, qr_rx) = std::sync::mpsc::channel::<String>();
+    crate::telegram::qr_login(cfg, move |event| match event {
+        crate::telegram::LoginEvent::Qr(url) => {
+            let _ = qr_tx.send(url);
+            Some(String::new())
+        }
+        crate::telegram::LoginEvent::PasswordNeeded(hint) => zenity_entry(
+            "Telegram two-step password",
+            &format!(
+                "Your account has a two-step password{}.",
+                hint.map(|h| format!(" (hint: {h})")).unwrap_or_default()
+            ),
+            true,
+        ),
+        crate::telegram::LoginEvent::Done(name) => {
+            let _ = tx.send(Ok(name));
+            None
+        }
+        crate::telegram::LoginEvent::Failed(e) => {
+            let _ = tx.send(Err(e));
+            None
+        }
+    });
+    let mut dialog: Option<std::process::Child> = None;
+    loop {
+        match rx.try_recv() {
+            Ok(result) => {
+                if let Some(mut child) = dialog.take() {
+                    let _ = child.kill();
+                }
+                return result;
+            }
+            Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                return Err("login interrupted".into())
+            }
+            Err(std::sync::mpsc::TryRecvError::Empty) => {}
+        }
+        if let Ok(url) = qr_rx.try_recv() {
+            // Render the QR to a PNG and (re)show the dialog.
+            let png = std::env::temp_dir().join("potmpv-telegram-qr.png");
+            if let Ok(code) = qrcode::QrCode::new(url.as_bytes()) {
+                let img = code
+                    .render::<image::Luma<u8>>()
+                    .min_dimensions(320, 320)
+                    .quiet_zone(true)
+                    .build();
+                let _ = img.save(&png);
+            }
+            if let Some(mut child) = dialog.take() {
+                let _ = child.kill();
+                let _ = child.wait();
+            }
+            // zenity cannot show a big custom image (icon is tiny), so
+            // the QR opens in the system image viewer next to the
+            // trust-text dialog.
+            let _ = std::process::Command::new("xdg-open").arg(&png).spawn();
+            dialog = std::process::Command::new("zenity")
+                .args([
+                    "--info",
+                    "--title=Telegram login",
+                    &format!("--text={}", crate::telegram::TRUST_TEXT),
+                    "--width=560",
+                ])
+                .spawn()
+                .ok();
+        }
+        if let Some(child) = dialog.as_mut() {
+            if let Ok(Some(_)) = child.try_wait() {
+                // User closed the dialog: cancel by abandoning login.
+                // The background thread times out on its own; the
+                // session file holds no authorization yet.
+                return Err("cancelled".into());
+            }
+        }
+        std::thread::sleep(Duration::from_millis(200));
     }
 }
