@@ -427,7 +427,7 @@ impl Ui {
                 Rect {
                     x: 0,
                     y: 0,
-                    w: (w as i32 - 122).max(220) as u32,
+                    w: (w as i32 - 175).max(220) as u32,
                     h: bar_h as u32,
                 },
                 bg,
@@ -464,9 +464,9 @@ impl Ui {
                 w,
                 h,
                 Rect {
-                    x: w as i32 - 122,
+                    x: w as i32 - 175,
                     y: 0,
-                    w: 25,
+                    w: 42,
                     h: bar_h as u32,
                 },
                 bg,
@@ -476,7 +476,7 @@ impl Ui {
                 w,
                 h,
                 Rect {
-                    x: w as i32 - 122,
+                    x: w as i32 - 175,
                     y: 4,
                     w: 1,
                     h: (bar_h - 8) as u32,
@@ -576,7 +576,7 @@ impl Ui {
         if duration_ms == 0 && self.title.is_empty() {
             draw_center_logo(frame, w, h, skin.video_rect());
         }
-        draw_vector_icons(frame, w, h, skin);
+        draw_crisp_icons(frame, w, h, skin);
         draw_window_frame(frame, w, h);
     }
 
@@ -882,10 +882,12 @@ fn draw_window_frame(frame: &mut [u32], w: usize, h: usize) {
     }
 }
 
-/// Vector transport/window icons drawn over the skin sprites, scaled to
-/// the button size (which follows DPI), supersampled — never blurry.
-/// Speaker icon intentionally untouched (user: it came out clean).
-fn draw_vector_icons(frame: &mut [u32], w: usize, h: usize, skin: &pot_skin::SkinRenderer) {
+/// Crisp vector icons over the skin buttons. The atlas sprites are
+/// 13-18px; scaled to button size they go grey and rough, while the
+/// original draws sharp white glyphs. These shapes are bold, white
+/// and supersampled (fill_polygon_aa), so they stay sharp at any
+/// window size / DPI. Speaker icon untouched (already clean).
+fn draw_crisp_icons(frame: &mut [u32], w: usize, h: usize, skin: &pot_skin::SkinRenderer) {
     for btn in skin.buttons() {
         let kind = match btn.cmd.as_str() {
             "CMD_MEDIA_PLAY" => 0,
@@ -903,147 +905,123 @@ fn draw_vector_icons(frame: &mut [u32], w: usize, h: usize, skin: &pot_skin::Ski
             _ => continue,
         };
         let r = btn.rect;
-        if r.w < 10 || r.h < 10 {
+        if r.w < 12 || r.h < 12 {
             continue;
         }
-        // Clear the bitmap sprite area (centre), keep bar background.
-        let bg = if kind >= 7 { 0x0022_2222 } else { 0x001e_1e1e };
-        let clear = if kind >= 7 { 0.92 } else { 0.62 };
-        let cw = (r.w as f32 * clear) as i32;
-        let ch = (r.h as f32 * clear) as i32;
+        // Clear the sprite, keeping the 1px button border/divider.
+        // Background sampled from just inside the button corner so it
+        // matches the bar (and hover state) exactly.
+        let sx = (r.x + 2).clamp(0, w as i32 - 1) as usize;
+        let sy = (r.y + 2).clamp(0, h as i32 - 1) as usize;
+        let bg = frame[sy * w + sx];
+        // Window-control hit rects are just the tiny icon area, not
+        // the full button; clear a button-sized patch around them.
+        let (clear_w, clear_h) = if kind >= 7 {
+            (36i32, 30i32)
+        } else {
+            (r.w as i32 - 2, r.h as i32 - 2)
+        };
         fill_rect(
             frame,
             w,
             h,
             Rect {
-                x: r.x + (r.w as i32 - cw) / 2,
-                y: r.y + (r.h as i32 - ch) / 2,
-                w: cw as u32,
-                h: ch as u32,
+                x: r.x + r.w as i32 / 2 - clear_w / 2,
+                y: r.y + r.h as i32 / 2 - clear_h / 2,
+                w: clear_w.max(1) as u32,
+                h: clear_h.max(1) as u32,
             },
             bg,
         );
         let color = if btn.hovered {
             0x00ff_d23e
         } else {
-            0x00e8_e8e8
+            0x00f4_f4f4
         };
         let cx = r.x as f32 + r.w as f32 / 2.0;
         let cy = r.y as f32 + r.h as f32 / 2.0;
-        // Design box 24x24, scaled to button (DPI-aware via rect size).
-        let s = (r.h as f32 * if kind >= 7 { 0.52 } else { 0.44 }) / 24.0;
+        // Glyph box: transport icons ~46% of button height like the
+        // original, window controls a touch smaller.
+        let glyph = if kind >= 7 {
+            (r.h as f32 * 1.2).clamp(17.0, 22.0)
+        } else {
+            r.h as f32 * 0.46
+        };
+        let s = glyph / 24.0;
         let ox = cx - 12.0 * s;
         let oy = cy - 12.0 * s;
-        let poly = |frame: &mut [u32], pts: &[(f32, f32)]| {
+        let mut poly = |pts: &[(f32, f32)]| {
             fill_polygon_aa(frame, w, h, pts, None, ox, oy, s, color);
         };
         match kind {
-            0 => poly(frame, &[(7.0, 4.0), (7.0, 20.0), (20.0, 12.0)]),
+            0 => poly(&[(7.0, 4.5), (7.0, 19.5), (20.0, 12.0)]),
             1 => {
-                poly(frame, &[(6.0, 4.0), (10.5, 4.0), (10.5, 20.0), (6.0, 20.0)]);
-                poly(
-                    frame,
-                    &[(13.5, 4.0), (18.0, 4.0), (18.0, 20.0), (13.5, 20.0)],
-                );
+                poly(&[(5.5, 4.5), (10.0, 4.5), (10.0, 19.5), (5.5, 19.5)]);
+                poly(&[(14.0, 4.5), (18.5, 4.5), (18.5, 19.5), (14.0, 19.5)]);
             }
-            2 => poly(frame, &[(6.0, 6.0), (18.0, 6.0), (18.0, 18.0), (6.0, 18.0)]),
+            2 => poly(&[(5.5, 5.5), (18.5, 5.5), (18.5, 18.5), (5.5, 18.5)]),
             3 => {
-                poly(frame, &[(5.0, 5.0), (8.0, 5.0), (8.0, 19.0), (5.0, 19.0)]);
-                poly(frame, &[(20.0, 5.0), (20.0, 19.0), (9.0, 12.0)]);
+                poly(&[(4.5, 4.5), (8.0, 4.5), (8.0, 19.5), (4.5, 19.5)]);
+                poly(&[(20.0, 4.5), (20.0, 19.5), (9.5, 12.0)]);
             }
             4 => {
-                poly(
-                    frame,
-                    &[(16.0, 5.0), (19.0, 5.0), (19.0, 19.0), (16.0, 19.0)],
-                );
-                poly(frame, &[(4.0, 5.0), (4.0, 19.0), (15.0, 12.0)]);
+                poly(&[(16.0, 4.5), (19.5, 4.5), (19.5, 19.5), (16.0, 19.5)]);
+                poly(&[(4.0, 4.5), (4.0, 19.5), (14.5, 12.0)]);
             }
             5 => {
-                poly(frame, &[(12.0, 4.0), (20.0, 14.0), (4.0, 14.0)]);
-                poly(
-                    frame,
-                    &[(4.0, 17.0), (20.0, 17.0), (20.0, 20.0), (4.0, 20.0)],
-                );
+                poly(&[(12.0, 4.0), (20.5, 15.0), (3.5, 15.0)]);
+                poly(&[(3.5, 17.5), (20.5, 17.5), (20.5, 20.5), (3.5, 20.5)]);
             }
             6 => {
                 for i in 0..3 {
-                    let yy = 6.0 + i as f32 * 5.0;
-                    poly(
-                        frame,
-                        &[(4.0, yy), (20.0, yy), (20.0, yy + 2.4), (4.0, yy + 2.4)],
-                    );
+                    let yy = 5.5 + i as f32 * 5.5;
+                    poly(&[(3.5, yy), (20.5, yy), (20.5, yy + 2.8), (3.5, yy + 2.8)]);
                 }
             }
-            7 => poly(
-                frame,
-                &[(4.0, 17.0), (20.0, 17.0), (20.0, 19.5), (4.0, 19.5)],
-            ),
+            7 => poly(&[(4.0, 10.8), (20.0, 10.8), (20.0, 13.6), (4.0, 13.6)]),
             8 => {
-                // square outline
-                poly(frame, &[(5.0, 5.0), (19.0, 5.0), (19.0, 7.4), (5.0, 7.4)]);
-                poly(
-                    frame,
-                    &[(5.0, 16.6), (19.0, 16.6), (19.0, 19.0), (5.0, 19.0)],
-                );
-                poly(frame, &[(5.0, 5.0), (7.4, 5.0), (7.4, 19.0), (5.0, 19.0)]);
-                poly(
-                    frame,
-                    &[(16.6, 5.0), (19.0, 5.0), (19.0, 19.0), (16.6, 19.0)],
-                );
+                poly(&[(4.5, 4.5), (19.5, 4.5), (19.5, 7.3), (4.5, 7.3)]);
+                poly(&[(4.5, 16.7), (19.5, 16.7), (19.5, 19.5), (4.5, 19.5)]);
+                poly(&[(4.5, 4.5), (7.3, 4.5), (7.3, 19.5), (4.5, 19.5)]);
+                poly(&[(16.7, 4.5), (19.5, 4.5), (19.5, 19.5), (16.7, 19.5)]);
             }
             9 => {
-                // fullscreen corners
                 for (fx, fy) in [(0.0f32, 0.0f32), (1.0, 0.0), (0.0, 1.0), (1.0, 1.0)] {
-                    let bx = 4.0 + fx * 11.0;
-                    let by = 4.0 + fy * 11.0;
-                    poly(
-                        frame,
-                        &[
-                            (bx, by),
-                            (bx + 5.0, by),
-                            (bx + 5.0, by + 2.4),
-                            (bx, by + 2.4),
-                        ],
-                    );
-                    poly(
-                        frame,
-                        &[
-                            (bx + fx * 2.6, by),
-                            (bx + fx * 2.6 + 2.4, by),
-                            (bx + fx * 2.6 + 2.4, by + 5.0),
-                            (bx + fx * 2.6, by + 5.0),
-                        ],
-                    );
+                    let bx = 3.5 + fx * 10.5;
+                    let by = 3.5 + fy * 10.5;
+                    poly(&[
+                        (bx, by),
+                        (bx + 6.5, by),
+                        (bx + 6.5, by + 2.8),
+                        (bx, by + 2.8),
+                    ]);
+                    poly(&[
+                        (bx + fx * 3.7, by),
+                        (bx + fx * 3.7 + 2.8, by),
+                        (bx + fx * 3.7 + 2.8, by + 6.5),
+                        (bx + fx * 3.7, by + 6.5),
+                    ]);
                 }
             }
             10 => {
-                // X: two rotated bars as polygons
-                poly(frame, &[(5.0, 6.8), (6.8, 5.0), (19.0, 17.2), (17.2, 19.0)]);
-                poly(frame, &[(17.2, 5.0), (19.0, 6.8), (6.8, 19.0), (5.0, 17.2)]);
+                poly(&[(4.8, 7.2), (7.2, 4.8), (19.2, 16.8), (16.8, 19.2)]);
+                poly(&[(16.8, 4.8), (19.2, 7.2), (7.2, 19.2), (4.8, 16.8)]);
             }
             _ => {
-                // pin
-                poly(
-                    frame,
-                    &[
-                        (10.0, 3.0),
-                        (14.0, 3.0),
-                        (14.0, 10.0),
-                        (17.0, 14.0),
-                        (7.0, 14.0),
-                        (10.0, 10.0),
-                    ],
-                );
-                poly(
-                    frame,
-                    &[(11.0, 14.0), (13.0, 14.0), (13.0, 21.0), (11.0, 21.0)],
-                );
+                poly(&[
+                    (9.5, 3.0),
+                    (14.5, 3.0),
+                    (14.5, 9.5),
+                    (18.0, 14.0),
+                    (6.0, 14.0),
+                    (9.5, 9.5),
+                ]);
+                poly(&[(10.8, 14.0), (13.2, 14.0), (13.2, 21.5), (10.8, 21.5)]);
             }
         }
     }
 }
 
-/// Small status/OSD layer drawn after the skin.
 pub struct Overlay<'a> {
     pub position_ms: u64,
     pub duration_ms: u64,

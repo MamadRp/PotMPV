@@ -491,6 +491,7 @@ fn play_track(
     let mut meta_codec = String::new();
     let mut meta_audio = String::new();
     let mut meta_channels = 0u32;
+    let mut probed_duration_ms: Option<u64> = None;
     if !is_url {
         if let Ok(info) = pot_media::ffmpeg_backend::probe(std::path::Path::new(path)) {
             // Fill the skin's codec boxes from the container even before
@@ -506,6 +507,7 @@ fn play_track(
                 .map(|a| a.codec.clone())
                 .unwrap_or_default();
             meta_channels = info.audio.first().and_then(|a| a.channels).unwrap_or(0) as u32;
+            probed_duration_ms = info.duration_ms;
             ui.set_media_info(&meta_codec, &meta_audio, meta_channels, false, false);
             probed = true;
         }
@@ -517,7 +519,13 @@ fn play_track(
             .filter(|ms| *ms > 3_000)
     } else {
         None
-    };
+    }
+    .and_then(|ms| match probed_duration_ms {
+        // Resume at/after the end would EOF instantly; start over.
+        Some(dur) if dur > 0 && ms + 1_000 >= dur => None,
+        Some(dur) if dur > 0 => Some(ms.min(dur - 1_000)),
+        _ => Some(ms),
+    });
     // Drop stale events from the previous file so its EndFile cannot be
     // mistaken for this file failing.
     // Generous network buffering for streams; local files keep the
@@ -538,11 +546,22 @@ fn play_track(
     video.wait_viewable(Duration::from_millis(500));
     let _ = mpv.drain_events();
     let track_started = Instant::now();
-    if let Err(e) = mpv.command(&["loadfile", path, "replace"]) {
+    // Resume/start position goes into loadfile itself (start=...), so
+    // mpv seeks before the first frame is presented. The old flow
+    // played from zero and seeked once duration was known — black
+    // picture, then a jump to the saved position.
+    let load_result = match start_ms {
+        Some(ms) => {
+            let start_opt = format!("start={:.3}", ms as f64 / 1000.0);
+            mpv.command(&["loadfile", path, "replace", &start_opt])
+        }
+        None => mpv.command(&["loadfile", path, "replace"]),
+    };
+    if let Err(e) = load_result {
         return Ok(Action::Failed(e));
     }
     video.refresh_input_shape();
-    let mut pending_seek = start_ms;
+    let mut pending_seek: Option<u64> = None;
     if let Some(sub) = &opts.sub_path {
         if let Some(sub) = sub.to_str() {
             let _ = mpv.command(&["sub-add", sub, "select"]);
@@ -550,7 +569,7 @@ fn play_track(
     }
 
     let mut duration_ms = 0u64;
-    let mut position_ms = 0u64;
+    let mut position_ms = start_ms.unwrap_or(0);
     let mut meta_set = false;
     let mut was_fullscreen = window.is_fullscreen();
     let mut cursor_hidden = false;
@@ -589,6 +608,11 @@ fn play_track(
     // First-frame redraw nudge: shrink the video child by 2px briefly
     // after load so the VO reconfigures its swapchain and presents.
     let mut nudge_until: Option<Instant> = None;
+    // Repeat WM activation for a few seconds after load: the VO
+    // surface can stay black until the compositor restacks us, and
+    // one activation at FileLoaded can land before the VO is ready.
+    let mut activate_until: Option<Instant> = None;
+    let last_activate = Instant::now() - Duration::from_secs(2);
     let load_timeout = if is_url {
         Duration::from_secs(30)
     } else {
@@ -678,6 +702,10 @@ fn play_track(
                 MpvEvent::StartFile => saw_start = true,
                 MpvEvent::FileLoaded => {
                     loaded = true;
+                    if first_track {
+                        activate_until = Some(Instant::now() + Duration::from_millis(800));
+                    }
+                    video.raise_parent(first_track);
                     video.raise();
                     video.refresh_input_shape();
                     nudge_until = Some(Instant::now() + Duration::from_millis(180));
@@ -692,8 +720,8 @@ fn play_track(
                     if let Some(db) = db {
                         let _ = db.record_open(path, duration_ms);
                     }
-                    if pending_seek.is_some() && !(first_track && opts.start_ms > 0) {
-                        if let Some(ms) = pending_seek {
+                    if start_ms.is_some() && !(first_track && opts.start_ms > 0) {
+                        if let Some(ms) = start_ms {
                             show(mpv, &format!("Resumed at {}", ui::format_time(ms)));
                         }
                     }
@@ -718,6 +746,14 @@ fn play_track(
         }
         if action != Action::None {
             break;
+        }
+        if let Some(until) = activate_until {
+            if Instant::now() >= until {
+                activate_until = None;
+                let _ = last_activate;
+                video.remap_parent();
+                video.raise();
+            }
         }
         if !loaded && track_started.elapsed() > load_timeout {
             let message = if last_log.is_empty() {
