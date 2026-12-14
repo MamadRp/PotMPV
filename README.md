@@ -1,6 +1,18 @@
-![PotMPV](assets/banner.png)
+![PotMPV](assets/banner.svg)
 
 # PotMPV
+
+![Beta](https://img.shields.io/badge/status-beta-orange) ![Rust](https://img.shields.io/badge/Rust-000000?logo=rust&logoColor=white) ![Linux](https://img.shields.io/badge/Linux-FCC624?logo=linux&logoColor=black) ![License: MIT](https://img.shields.io/badge/license-MIT-blue)
+
+> [!WARNING]
+> **BETA VERSION — full of problems and bugs.**
+> PotMPV is under active development and still has a lot of work
+> remaining. Expect rough edges, broken features and crashes.
+> Use it at your own risk; please report bugs.
+>
+> **نسخه بتا — پر از مشکل و باگ.**
+> PotMPV هنوز در حال توسعه است و کار زیادی دارد. انتظار
+> ایراد، فیچر خراب و کرش داشته باشید.
 
 A fast, polished Linux media player written in Rust, powered by the
 [mpv](https://mpv.io) engine (libmpv + FFmpeg). PotMPV is inspired by
@@ -44,17 +56,6 @@ are original, and no third-party skin or icon assets are included.
   clean built-in chrome. The title bar always brands itself PotMPV.
 - **CLI included** — `pot play|info|probe|convert|record|whisper|db|codecs`.
 
-## Install (.deb, Debian/Ubuntu)
-
-Download `potmpv_0.1.0-beta_amd64.deb` from
-[GitHub Releases](https://github.com/MamadRp/PotMPV/releases), then:
-
-```bash
-sudo apt install ./potmpv_0.1.0-beta_amd64.deb
-```
-
-Or build the package yourself: `scripts/build-deb.sh`.
-
 ## Build
 
 System dependencies (Debian/Ubuntu names):
@@ -94,6 +95,13 @@ own, put it at:
 
 (or point `$POT_SKIN` at any `.dsf` file, or pass `--skin <file>`).
 Without one, PotMPV uses its built-in chrome.
+
+## Roadmap
+
+- Polish the interface to a fully solid, native feel
+- Harden streaming (YouTube bot-check workarounds)
+- Packaging (AppImage / Flatpak / .deb)
+- More subtitle/audio controls
 
 ## Layout
 
