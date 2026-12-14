@@ -39,7 +39,6 @@ pub struct MenuChoice {
 pub enum MenuAction {
     OpenFile,
     OpenUrl,
-    DownloadUrl,
     ShowDownloads,
     TelegramLogin,
     TelegramLogout,
@@ -499,7 +498,6 @@ impl Menu {
             MenuAction::ShowOpen => with_back(vec![
                 entry_sc("Open File(s)...", MenuAction::OpenFile, false, "F3"),
                 entry("Open URL (stream)...".into(), MenuAction::OpenUrl, false),
-                entry("Download stream...".into(), MenuAction::DownloadUrl, false),
                 entry("Downloads...".into(), MenuAction::ShowDownloads, false),
                 entry(
                     if self.state.telegram_logged_in {

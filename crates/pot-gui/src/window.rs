@@ -113,6 +113,7 @@ struct Shared {
     x11_window: AtomicU64,
     /// DPI scale reported by the window manager (1.0 = 96 dpi).
     scale: Mutex<f64>,
+    ctrl: AtomicBool,
 }
 
 impl Shared {
@@ -131,6 +132,7 @@ impl Shared {
             on_top: AtomicBool::new(false),
             x11_window: AtomicU64::new(0),
             scale: Mutex::new(1.0),
+            ctrl: AtomicBool::new(false),
         }
     }
 
@@ -724,6 +726,18 @@ fn run_window_thread(
                     };
                     shared.push_mouse(x, y, MouseKind::Wheel(amount));
                 }
+                WindowEvent::ModifiersChanged(mods) => {
+                    shared.ctrl.store(mods.ctrl(), Ordering::Relaxed);
+                }
+                WindowEvent::ReceivedCharacter(c) => {
+                    if shared.ctrl.load(Ordering::Relaxed)
+                        && (c == 'v' || c == 'V' || c == '\u{16}')
+                    {
+                        shared.push_key(Key::Paste);
+                    } else if !c.is_control() {
+                        shared.push_key(Key::Char(c));
+                    }
+                }
                 WindowEvent::KeyboardInput {
                     input:
                         KeyboardInput {
@@ -733,8 +747,29 @@ fn run_window_thread(
                         },
                     ..
                 } => {
-                    if let Some(key) = map_key(key) {
-                        shared.push_key(key);
+                    // Printable characters arrive via ReceivedCharacter;
+                    // only special keys are mapped here to avoid doubles.
+                    if matches!(
+                        key,
+                        VirtualKeyCode::Space
+                            | VirtualKeyCode::Left
+                            | VirtualKeyCode::Right
+                            | VirtualKeyCode::Up
+                            | VirtualKeyCode::Down
+                            | VirtualKeyCode::PageUp
+                            | VirtualKeyCode::PageDown
+                            | VirtualKeyCode::Home
+                            | VirtualKeyCode::End
+                            | VirtualKeyCode::Return
+                            | VirtualKeyCode::Escape
+                            | VirtualKeyCode::Tab
+                            | VirtualKeyCode::Back
+                            | VirtualKeyCode::Delete
+                            | VirtualKeyCode::F11
+                    ) {
+                        if let Some(key) = map_key(key) {
+                            shared.push_key(key);
+                        }
                     }
                 }
                 _ => {}

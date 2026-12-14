@@ -47,7 +47,7 @@ Section: video
 Priority: optional
 Architecture: ${ARCH}
 Depends: libmpv2, libasound2, libx11-6, libxfixes3, libc6, libgcc-s1
-Recommends: yt-dlp, ffmpeg
+Recommends: yt-dlp, ffmpeg, python3-gi
 Maintainer: MamadRp
 Homepage: https://github.com/MamadRp/PotMPV
 Description: PotMPV — Linux media player powered by mpv (beta)

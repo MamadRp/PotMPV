@@ -23,7 +23,9 @@ use crate::gui_play::{Controls, Options, Repeat};
 use crate::menu::{Menu, MenuAction, MenuChoice, MenuState};
 use crate::mpv::{Mpv, MpvEvent};
 use crate::panels::PlaylistHit;
-use crate::ui::{self, draw_overlay, DownloadPanelHit, DownloadView, Overlay, Ui};
+use crate::ui::{
+    self, draw_overlay, DownloadView, Overlay, PanelHit, PanelKind, TelegramStage, Ui,
+};
 
 /// X11 id of the player window; external dialogs attach to it so the
 /// window manager keeps them in front instead of opening behind the
@@ -62,8 +64,302 @@ fn download_views(downloads: &[crate::stream::SharedDownload]) -> Vec<DownloadVi
         .collect()
 }
 
+pub fn global_downloads() -> &'static std::sync::Mutex<Vec<crate::stream::SharedDownload>> {
+    static DL: std::sync::OnceLock<std::sync::Mutex<Vec<crate::stream::SharedDownload>>> =
+        std::sync::OnceLock::new();
+    DL.get_or_init(|| std::sync::Mutex::new(Vec::new()))
+}
+pub fn add_global_download(dl: crate::stream::SharedDownload) {
+    if let Ok(mut v) = global_downloads().lock() {
+        v.push(dl);
+    }
+}
+pub fn refresh_downloads_panel(ui: &mut Ui) {
+    if let Ok(v) = global_downloads().lock() {
+        ui.set_downloads(download_views(&v));
+    }
+}
+pub fn clipboard_text() -> Option<String> {
+    // Gtk clipboard via python3-gi (present on Mint/Ubuntu); typing also works.
+    let script="import gi;gi.require_version('Gtk','3.0');from gi.repository import Gtk,Gdk;c=Gtk.Clipboard.get(Gdk.SELECTION_CLIPBOARD);t=c.wait_for_text();print(t or '',end='')";
+    let out = std::process::Command::new("python3")
+        .args(["-c", script])
+        .output()
+        .ok()?;
+    let t = String::from_utf8_lossy(&out.stdout).trim().to_string();
+    if t.is_empty() {
+        None
+    } else {
+        Some(t)
+    }
+}
+pub fn start_panel_download(url: &str) -> Result<String, String> {
+    let url = crate::stream::normalize_url(url.trim());
+    if url.is_empty() {
+        return Err("Paste a link first".into());
+    }
+    let dir = crate::stream::save_dir();
+    if crate::stream::is_telegram(&url) && crate::telegram::has_session() {
+        if let Some(cfg) = crate::telegram::load_api_config() {
+            let state = std::sync::Arc::new(std::sync::Mutex::new(crate::stream::DownloadState {
+                url: url.clone(),
+                dir: dir.display().to_string(),
+                ..Default::default()
+            }));
+            add_global_download(state.clone());
+            std::thread::spawn(
+                move || match crate::telegram::download(&cfg, &url, &dir, &state) {
+                    Ok(path) => {
+                        if let Ok(mut st) = state.lock() {
+                            st.percent = Some(100.0);
+                            st.file = Some(path.display().to_string());
+                            st.finished = true;
+                        }
+                    }
+                    Err(e) => {
+                        if let Ok(mut st) = state.lock() {
+                            st.error = Some(e);
+                            st.finished = true;
+                        }
+                    }
+                },
+            );
+            return Ok("Downloading from Telegram…".into());
+        }
+    }
+    add_global_download(crate::stream::start_download(&url, &dir));
+    Ok(format!("Downloading to {}", dir.display()))
+}
+
+#[derive(Default)]
+struct TelegramPanelState {
+    api_id: Option<i32>,
+    qr: String,
+    message: String,
+    stage: Option<TelegramStage>,
+    password_tx: Option<std::sync::mpsc::Sender<String>>,
+    running: bool,
+}
+fn telegram_panel_state() -> &'static std::sync::Mutex<TelegramPanelState> {
+    static ST: std::sync::OnceLock<std::sync::Mutex<TelegramPanelState>> =
+        std::sync::OnceLock::new();
+    ST.get_or_init(|| std::sync::Mutex::new(TelegramPanelState::default()))
+}
+pub fn open_telegram_panel(ui: &mut Ui) {
+    pot_log("pot: Telegram internal login panel opening");
+    if crate::telegram::load_api_config().is_some() {
+        ui.open_telegram_panel(TelegramStage::Qr, "Starting QR login…");
+        start_qr_login();
+    } else {
+        ui.open_telegram_panel(TelegramStage::ApiId, "");
+    }
+}
+fn start_qr_login() {
+    let Some(cfg) = crate::telegram::load_api_config() else {
+        return;
+    };
+    {
+        let mut st = telegram_panel_state().lock().unwrap();
+        if st.running {
+            return;
+        }
+        st.running = true;
+        st.stage = Some(TelegramStage::Qr);
+        st.message = "Waiting for QR…".into();
+        st.qr.clear();
+    }
+    crate::telegram::qr_login(cfg, move |event| match event {
+        crate::telegram::LoginEvent::Qr(url) => {
+            let mut st = telegram_panel_state().lock().unwrap();
+            st.qr = url;
+            st.stage = Some(TelegramStage::Qr);
+            st.message = "Scan the QR code".into();
+            Some(String::new())
+        }
+        crate::telegram::LoginEvent::PasswordNeeded(hint) => {
+            let (tx, rx) = std::sync::mpsc::channel::<String>();
+            {
+                let mut st = telegram_panel_state().lock().unwrap();
+                st.stage = Some(TelegramStage::Password);
+                st.message = hint.map(|h| format!("Hint: {h}")).unwrap_or_default();
+                st.password_tx = Some(tx);
+            }
+            rx.recv().ok()
+        }
+        crate::telegram::LoginEvent::Done(name) => {
+            let mut st = telegram_panel_state().lock().unwrap();
+            st.running = false;
+            st.stage = Some(TelegramStage::Done);
+            st.message = format!("Logged in as {name}");
+            None
+        }
+        crate::telegram::LoginEvent::Failed(e) => {
+            let mut st = telegram_panel_state().lock().unwrap();
+            st.running = false;
+            st.stage = Some(TelegramStage::Error);
+            st.message = e;
+            None
+        }
+    });
+}
+pub fn panel_tick(ui: &mut Ui) {
+    if ui.panel_kind() == PanelKind::Downloads {
+        refresh_downloads_panel(ui);
+    }
+    if ui.panel_kind() == PanelKind::Telegram {
+        if let Ok(st) = telegram_panel_state().lock() {
+            if let Some(stage) = st.stage {
+                if ui.telegram_stage() != stage {
+                    ui.set_telegram_stage(stage, &st.message);
+                }
+                ui.set_telegram_qr(&st.qr);
+            }
+        }
+    }
+}
+fn telegram_primary(ui: &mut Ui) -> Option<String> {
+    match ui.telegram_stage() {
+        TelegramStage::ApiId => match ui.panel_input().trim().parse::<i32>() {
+            Ok(id) => {
+                telegram_panel_state().lock().unwrap().api_id = Some(id);
+                ui.set_telegram_stage(TelegramStage::ApiHash, "");
+                None
+            }
+            Err(_) => Some("api_id must be a number".into()),
+        },
+        TelegramStage::ApiHash => {
+            let hash = ui.panel_input().trim().to_string();
+            let id = telegram_panel_state().lock().unwrap().api_id;
+            match id {
+                Some(api_id) if !hash.is_empty() => {
+                    let cfg = crate::telegram::ApiConfig {
+                        api_id,
+                        api_hash: hash,
+                    };
+                    match crate::telegram::save_api_config(&cfg) {
+                        Ok(()) => {
+                            ui.set_telegram_stage(TelegramStage::Qr, "Starting QR login…");
+                            start_qr_login();
+                            None
+                        }
+                        Err(e) => Some(e),
+                    }
+                }
+                _ => Some("Paste api_hash first".into()),
+            }
+        }
+        TelegramStage::Password => {
+            let pw = ui.panel_input().to_string();
+            let tx = telegram_panel_state().lock().unwrap().password_tx.take();
+            if let Some(tx) = tx {
+                let _ = tx.send(pw);
+                ui.set_telegram_stage(TelegramStage::Qr, "Checking password…");
+                None
+            } else {
+                Some("Password prompt expired".into())
+            }
+        }
+        TelegramStage::Done => {
+            ui.close_panel();
+            None
+        }
+        TelegramStage::Error => {
+            ui.set_telegram_stage(TelegramStage::Qr, "Starting QR login…");
+            start_qr_login();
+            None
+        }
+        TelegramStage::Qr => None,
+    }
+}
+pub fn panel_primary(ui: &mut Ui) -> Option<String> {
+    match ui.panel_kind() {
+        PanelKind::Downloads => {
+            let url = ui.panel_input().to_string();
+            match start_panel_download(&url) {
+                Ok(msg) => {
+                    ui.panel_input_clear();
+                    refresh_downloads_panel(ui);
+                    Some(msg)
+                }
+                Err(e) => Some(e),
+            }
+        }
+        PanelKind::Telegram => telegram_primary(ui),
+        PanelKind::None => None,
+    }
+}
+pub fn handle_panel_hit(ui: &mut Ui, hit: PanelHit) -> Option<String> {
+    match hit {
+        PanelHit::Close => {
+            ui.close_panel();
+            None
+        }
+        PanelHit::Paste => match clipboard_text() {
+            Some(t) => {
+                ui.panel_input_set(&t);
+                None
+            }
+            None => Some("Clipboard is empty".into()),
+        },
+        PanelHit::Primary => panel_primary(ui),
+        PanelHit::OpenSite => {
+            let _ = std::process::Command::new("xdg-open")
+                .arg("https://my.telegram.org/apps")
+                .spawn();
+            None
+        }
+        PanelHit::OpenFolder(i) => {
+            let dir = global_downloads()
+                .lock()
+                .ok()
+                .and_then(|v| {
+                    v.get(i).and_then(|dl| {
+                        dl.lock().ok().map(|st| {
+                            st.file
+                                .as_ref()
+                                .and_then(|f| {
+                                    std::path::Path::new(f)
+                                        .parent()
+                                        .map(|p| p.display().to_string())
+                                })
+                                .unwrap_or_else(|| st.dir.clone())
+                        })
+                    })
+                })
+                .unwrap_or_else(|| crate::stream::save_dir().display().to_string());
+            let _ = std::fs::create_dir_all(&dir);
+            let _ = std::process::Command::new("xdg-open").arg(&dir).spawn();
+            None
+        }
+        PanelHit::Consumed => None,
+    }
+}
+pub fn panel_key(ui: &mut Ui, key: Key) -> Option<String> {
+    match key {
+        Key::Escape => {
+            ui.close_panel();
+            None
+        }
+        Key::Backspace => {
+            ui.panel_input_backspace();
+            None
+        }
+        Key::Enter => panel_primary(ui),
+        Key::Paste => handle_panel_hit(ui, PanelHit::Paste),
+        Key::Space => {
+            ui.panel_input_push(' ');
+            None
+        }
+        Key::Char(c) => {
+            ui.panel_input_push(c);
+            None
+        }
+        _ => None,
+    }
+}
+
 fn sync_downloads(ui: &Ui, overlay: &mut Option<pot_gui::x11::OverlayWindow>) {
-    match ui.download_panel_pixels() {
+    match ui.panel_pixels() {
         Some((pixels, rect)) => {
             if let Some(o) = overlay.as_mut() {
                 o.set_rect(rect.x, rect.y, rect.w, rect.h);
@@ -103,6 +399,7 @@ fn start_save(
                 ..Default::default()
             }));
             downloads.push(state.clone());
+            add_global_download(state.clone());
             let source = source.to_string();
             std::thread::spawn(move || {
                 match crate::telegram::download(&cfg, &source, &dir, &state) {
@@ -124,11 +421,9 @@ fn start_save(
             return true;
         }
     }
-    downloads.push(crate::stream::start_download_named(
-        source,
-        &dir,
-        Some(title),
-    ));
+    let dl = crate::stream::start_download_named(source, &dir, Some(title));
+    downloads.push(dl.clone());
+    add_global_download(dl);
     true
 }
 
@@ -247,7 +542,10 @@ pub fn run(
         );
     }
     video.wait_viewable(Duration::from_secs(2));
-    let mut downloads: Vec<crate::stream::SharedDownload> = Vec::new();
+    let mut downloads: Vec<crate::stream::SharedDownload> = global_downloads()
+        .lock()
+        .map(|v| v.clone())
+        .unwrap_or_default();
     let mut mpv = Mpv::new().map_err(|e| format!("engine: {e}"))?;
     configure(&mut mpv, video.id(), opts, ctl).map_err(|e| format!("engine: {e}"))?;
     mpv.initialize().map_err(|e| format!("engine: {e}"))?;
@@ -813,6 +1111,11 @@ fn play_track(
         if ui.playlist_tick() {
             dirty = true;
         }
+        if ui.panel_open() {
+            panel_tick(ui);
+            sync_downloads(ui, &mut overlay.2);
+            dirty = true;
+        }
         if menu.is_open() && menu.tick() {
             sync_menu(&menu, overlay);
             dirty = true;
@@ -1176,6 +1479,14 @@ fn play_track(
             if std::env::var_os("POT_DEBUG_INPUT").is_some() {
                 eprintln!("pot: key {key:?}");
             }
+            if ui.panel_open() {
+                if let Some(msg) = panel_key(ui, key) {
+                    show(mpv, &msg);
+                }
+                sync_downloads(ui, &mut overlay.2);
+                dirty = true;
+                continue;
+            }
             if ui.playlist_search_active() {
                 match key {
                     Key::Escape => ui.playlist_search_escape(),
@@ -1193,7 +1504,7 @@ fn play_track(
                     sync_menu(&menu, overlay);
                     dirty = true;
                 } else if ui.downloads_open() {
-                    ui.set_downloads_open(false);
+                    ui.close_panel();
                     sync_downloads(ui, &mut overlay.2);
                     dirty = true;
                 } else if ui.playlist_open() {
@@ -1288,13 +1599,19 @@ fn play_track(
                         }
                         continue;
                     }
-                    if let Some(ph) = ui.download_panel_hit(ev.x, ev.y) {
+                    if let Some(ph) = ui.panel_hit(ev.x, ev.y) {
                         match ph {
-                            DownloadPanelHit::Close => {
-                                ui.set_downloads_open(false);
+                            PanelHit::Close => {
+                                ui.close_panel();
                                 sync_downloads(ui, &mut overlay.2);
                             }
-                            DownloadPanelHit::OpenFolder(i) => {
+                            PanelHit::Paste | PanelHit::Primary | PanelHit::OpenSite => {
+                                if let Some(msg) = handle_panel_hit(ui, ph) {
+                                    show(mpv, &msg);
+                                }
+                                sync_downloads(ui, &mut overlay.2);
+                            }
+                            PanelHit::OpenFolder(i) => {
                                 let dir = downloads
                                     .get(i)
                                     .and_then(|dl| {
@@ -1315,7 +1632,7 @@ fn play_track(
                                 let _ = std::fs::create_dir_all(&dir);
                                 let _ = std::process::Command::new("xdg-open").arg(&dir).spawn();
                             }
-                            DownloadPanelHit::Consumed => {}
+                            PanelHit::Consumed => {}
                         }
                         dirty = true;
                         continue;
@@ -2380,7 +2697,7 @@ fn apply_menu_action(
     path: &str,
     position_ms: u64,
     recent_paths: &[String],
-    downloads: &mut Vec<crate::stream::SharedDownload>,
+    _downloads: &mut Vec<crate::stream::SharedDownload>,
 ) -> Action {
     use MenuAction::*;
     match act {
@@ -2405,12 +2722,7 @@ fn apply_menu_action(
             None => Action::None,
         },
         TelegramLogin => {
-            pot_log("pot: Telegram login dialog opening");
-            show(mpv, "Telegram: opening login dialog...");
-            match telegram_login_dialog() {
-                Ok(name) => show(mpv, &format!("Telegram: logged in as {name}")),
-                Err(e) => show(mpv, &format!("Telegram login: {e}")),
-            }
+            open_telegram_panel(ui);
             Action::None
         }
         TelegramLogout => {
@@ -2424,54 +2736,8 @@ fn apply_menu_action(
             Action::None
         }
         ShowDownloads => {
-            ui.set_downloads(download_views(downloads));
-            ui.set_downloads_open(true);
-            Action::None
-        }
-        DownloadUrl => {
-            // If the current track is a stream, offer it first; the
-            // dialog still lets the user paste any other link.
-            let url = pick_url();
-            match url.and_then(|u| pick_download_dir().map(|dir| (u, dir))) {
-                Some((url, dir))
-                    if crate::stream::is_telegram(&url) && crate::telegram::has_session() =>
-                {
-                    if let Some(cfg) = crate::telegram::load_api_config() {
-                        let state = std::sync::Arc::new(std::sync::Mutex::new(
-                            crate::stream::DownloadState {
-                                url: url.clone(),
-                                ..Default::default()
-                            },
-                        ));
-                        downloads.push(state.clone());
-                        std::thread::spawn(move || {
-                            match crate::telegram::download(&cfg, &url, &dir, &state) {
-                                Ok(path) => {
-                                    if let Ok(mut s) = state.lock() {
-                                        s.percent = Some(100.0);
-                                        s.file = Some(path.display().to_string());
-                                        s.finished = true;
-                                    }
-                                }
-                                Err(e) => {
-                                    if let Ok(mut s) = state.lock() {
-                                        s.error = Some(e);
-                                        s.finished = true;
-                                    }
-                                }
-                            }
-                        });
-                        show(mpv, "Downloading from Telegram...");
-                    }
-                }
-                Some((url, dir)) => {
-                    downloads.push(crate::stream::start_download(&url, &dir));
-                    show(mpv, &format!("Downloading to {}", dir.display()));
-                }
-                None => {}
-            }
-            ui.set_downloads(download_views(downloads));
-            ui.set_downloads_open(true);
+            refresh_downloads_panel(ui);
+            ui.open_downloads_panel();
             Action::None
         }
         TogglePlaylist => {
@@ -2883,62 +3149,6 @@ pub(crate) fn pick_url() -> Option<String> {
     None
 }
 
-/// Folder picker for downloads; defaults to ~/Videos/PotMPV and
-/// remembers the last chosen folder for the session via a static.
-pub(crate) fn pick_download_dir() -> Option<PathBuf> {
-    use std::sync::Mutex;
-    static LAST: Mutex<Option<PathBuf>> = Mutex::new(None);
-    let default = LAST.lock().ok().and_then(|g| g.clone()).unwrap_or_else(|| {
-        let home = std::env::var_os("HOME")
-            .map(PathBuf::from)
-            .unwrap_or_else(|| PathBuf::from("."));
-        home.join("Videos").join("PotMPV")
-    });
-    let _ = std::fs::create_dir_all(&default);
-    let chosen = if let Ok(out) = zenity_command()
-        .args([
-            "--file-selection",
-            "--directory",
-            "--title=Download to folder",
-            &format!("--filename={}/", default.display()),
-        ])
-        .output()
-    {
-        if out.status.success() {
-            let path = String::from_utf8_lossy(&out.stdout).trim().to_string();
-            if path.is_empty() {
-                None
-            } else {
-                Some(PathBuf::from(path))
-            }
-        } else {
-            None
-        }
-    } else if let Ok(out) = std::process::Command::new("kdialog")
-        .args(["--getexistingdirectory", &default.to_string_lossy()])
-        .output()
-    {
-        if out.status.success() {
-            let path = String::from_utf8_lossy(&out.stdout).trim().to_string();
-            if path.is_empty() {
-                None
-            } else {
-                Some(PathBuf::from(path))
-            }
-        } else {
-            None
-        }
-    } else {
-        Some(default)
-    };
-    if let Some(dir) = &chosen {
-        if let Ok(mut g) = LAST.lock() {
-            *g = Some(dir.clone());
-        }
-    }
-    chosen
-}
-
 fn pick_subtitle_file() -> Option<String> {
     if let Ok(out) = zenity_command()
         .args([
@@ -3126,152 +3336,4 @@ fn telegram_stream(url: &str) -> Result<String, String> {
         file.size as f64 / 1048576.0
     );
     Ok(local)
-}
-
-fn zenity_entry(title: &str, text: &str, hide: bool) -> Option<String> {
-    let mut args = vec!["--entry", "--title", title, "--text", text, "--width=560"];
-    if hide {
-        args.push("--hide-text");
-    }
-    let out = zenity_command().args(&args).output().ok()?;
-    pot_log(&format!(
-        "pot: zenity entry {title}: status={} stderr={}",
-        out.status,
-        String::from_utf8_lossy(&out.stderr).trim()
-    ));
-    if out.status.success() {
-        let v = String::from_utf8_lossy(&out.stdout).trim().to_string();
-        if !v.is_empty() {
-            return Some(v);
-        }
-    }
-    None
-}
-
-fn zenity_info(title: &str, text: &str) {
-    match zenity_command()
-        .args(["--info", "--title", title, "--text", text, "--width=560"])
-        .output()
-    {
-        Ok(out) => pot_log(&format!(
-            "pot: zenity info {title}: status={} stderr={}",
-            out.status,
-            String::from_utf8_lossy(&out.stderr).trim()
-        )),
-        Err(e) => pot_log(&format!("pot: zenity info {title} failed to start: {e}")),
-    }
-}
-
-/// First login needs the user's own Telegram app credentials
-/// (my.telegram.org → API development tools). Explained honestly:
-/// PotMPV ships none, so nobody impersonates anyone else's app.
-fn ensure_api_config() -> Result<crate::telegram::ApiConfig, String> {
-    if let Some(cfg) = crate::telegram::load_api_config() {
-        return Ok(cfg);
-    }
-    let _ = std::process::Command::new("xdg-open")
-        .arg("https://my.telegram.org/apps")
-        .spawn();
-    zenity_info(
-        "Telegram login — one-time setup",
-        "Telegram requires every app to have its own API credentials.\n\
-         PotMPV ships none (embedding someone else's would impersonate\n\
-         their app and risk your account), so create yours once:\n\n\
-         1. Open my.telegram.org and log in\n\
-         2. API development tools → create an app (any name)\n\
-         3. Paste the api_id and api_hash in the next two dialogs\n\n\
-         They are stored only on this computer\n\
-         (~/.config/pot/telegram-api.toml, owner-only).",
-    );
-    let api_id: i32 = zenity_entry("Telegram api_id", "Paste your api_id (a number):", false)
-        .and_then(|v| v.parse().ok())
-        .ok_or("cancelled")?;
-    let api_hash =
-        zenity_entry("Telegram api_hash", "Paste your api_hash:", true).ok_or("cancelled")?;
-    let cfg = crate::telegram::ApiConfig { api_id, api_hash };
-    crate::telegram::save_api_config(&cfg)?;
-    Ok(cfg)
-}
-
-/// QR login dialog: trust text + QR image, refreshed as tokens rotate.
-/// The user scans it themselves; PotMPV never sees a phone number/code.
-fn telegram_login_dialog() -> Result<String, String> {
-    let cfg = ensure_api_config()?;
-    let (tx, rx) = std::sync::mpsc::channel::<Result<String, String>>();
-    let (qr_tx, qr_rx) = std::sync::mpsc::channel::<String>();
-    crate::telegram::qr_login(cfg, move |event| match event {
-        crate::telegram::LoginEvent::Qr(url) => {
-            let _ = qr_tx.send(url);
-            Some(String::new())
-        }
-        crate::telegram::LoginEvent::PasswordNeeded(hint) => zenity_entry(
-            "Telegram two-step password",
-            &format!(
-                "Your account has a two-step password{}.",
-                hint.map(|h| format!(" (hint: {h})")).unwrap_or_default()
-            ),
-            true,
-        ),
-        crate::telegram::LoginEvent::Done(name) => {
-            let _ = tx.send(Ok(name));
-            None
-        }
-        crate::telegram::LoginEvent::Failed(e) => {
-            let _ = tx.send(Err(e));
-            None
-        }
-    });
-    let mut dialog: Option<std::process::Child> = None;
-    loop {
-        match rx.try_recv() {
-            Ok(result) => {
-                if let Some(mut child) = dialog.take() {
-                    let _ = child.kill();
-                }
-                return result;
-            }
-            Err(std::sync::mpsc::TryRecvError::Disconnected) => {
-                return Err("login interrupted".into())
-            }
-            Err(std::sync::mpsc::TryRecvError::Empty) => {}
-        }
-        if let Ok(url) = qr_rx.try_recv() {
-            // Render the QR to a PNG and (re)show the dialog.
-            let png = std::env::temp_dir().join("potmpv-telegram-qr.png");
-            if let Ok(code) = qrcode::QrCode::new(url.as_bytes()) {
-                let img = code
-                    .render::<image::Luma<u8>>()
-                    .min_dimensions(320, 320)
-                    .quiet_zone(true)
-                    .build();
-                let _ = img.save(&png);
-            }
-            if let Some(mut child) = dialog.take() {
-                let _ = child.kill();
-                let _ = child.wait();
-            }
-            // zenity cannot show a big custom image (icon is tiny), so
-            // the QR opens in the system image viewer next to the
-            // trust-text dialog.
-            let _ = std::process::Command::new("xdg-open").arg(&png).spawn();
-            dialog = zenity_command()
-                .args([
-                    "--info",
-                    "--title=Telegram login",
-                    &format!("--text={}", crate::telegram::TRUST_TEXT),
-                    "--width=560",
-                ])
-                .spawn()
-                .ok();
-        }
-        if let Some(child) = dialog.as_mut() {
-            if let Ok(Some(_)) = child.try_wait() {
-                // User closed the dialog: cancel by abandoning login.
-                // The background thread times out on its own; the
-                // session file holds no authorization yet.
-                return Err("cancelled".into());
-            }
-        }
-        std::thread::sleep(Duration::from_millis(200));
-    }
 }

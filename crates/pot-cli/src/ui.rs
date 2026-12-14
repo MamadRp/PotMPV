@@ -42,6 +42,36 @@ pub struct Ui {
     save_label: String,
     downloads_open: bool,
     downloads: Vec<DownloadView>,
+    panel: PanelKind,
+    panel_input: String,
+    telegram_stage: TelegramStage,
+    telegram_message: String,
+    telegram_qr: String,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PanelKind {
+    None,
+    Downloads,
+    Telegram,
+}
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TelegramStage {
+    ApiId,
+    ApiHash,
+    Qr,
+    Password,
+    Done,
+    Error,
+}
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PanelHit {
+    Close,
+    Paste,
+    Primary,
+    OpenSite,
+    OpenFolder(usize),
+    Consumed,
 }
 
 /// One row of the download-manager panel.
@@ -55,13 +85,6 @@ pub struct DownloadView {
     pub file: Option<String>,
     pub error: Option<String>,
     pub finished: bool,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum DownloadPanelHit {
-    Close,
-    OpenFolder(usize),
-    Consumed,
 }
 
 impl Ui {
@@ -87,6 +110,11 @@ impl Ui {
             save_label: "Save".into(),
             downloads_open: false,
             downloads: Vec::new(),
+            panel: PanelKind::None,
+            panel_input: String::new(),
+            telegram_stage: TelegramStage::ApiId,
+            telegram_message: String::new(),
+            telegram_qr: String::new(),
         };
         let found = skin_path.map(Path::to_path_buf).or_else(find_default_skin);
         if let Some(path) = found {
@@ -652,13 +680,71 @@ impl Ui {
         }
     }
     pub fn downloads_open(&self) -> bool {
-        self.downloads_open
+        self.panel == PanelKind::Downloads
     }
     pub fn set_downloads_open(&mut self, open: bool) {
         self.downloads_open = open;
+        self.panel = if open {
+            PanelKind::Downloads
+        } else if self.panel == PanelKind::Downloads {
+            PanelKind::None
+        } else {
+            self.panel
+        };
     }
     pub fn set_downloads(&mut self, views: Vec<DownloadView>) {
         self.downloads = views;
+    }
+    pub fn panel_kind(&self) -> PanelKind {
+        self.panel
+    }
+    pub fn panel_open(&self) -> bool {
+        self.panel != PanelKind::None
+    }
+    pub fn close_panel(&mut self) {
+        self.panel = PanelKind::None;
+        self.downloads_open = false;
+    }
+    pub fn open_downloads_panel(&mut self) {
+        self.panel = PanelKind::Downloads;
+        self.downloads_open = true;
+    }
+    pub fn open_telegram_panel(&mut self, stage: TelegramStage, message: &str) {
+        self.panel = PanelKind::Telegram;
+        self.downloads_open = false;
+        self.telegram_stage = stage;
+        self.telegram_message = message.to_string();
+        self.panel_input.clear();
+    }
+    pub fn set_telegram_stage(&mut self, stage: TelegramStage, message: &str) {
+        if self.telegram_stage != stage {
+            self.panel_input.clear();
+        }
+        self.telegram_stage = stage;
+        self.telegram_message = message.to_string();
+    }
+    pub fn telegram_stage(&self) -> TelegramStage {
+        self.telegram_stage
+    }
+    pub fn set_telegram_qr(&mut self, url: &str) {
+        self.telegram_qr = url.to_string();
+    }
+    pub fn panel_input(&self) -> &str {
+        &self.panel_input
+    }
+    pub fn panel_input_push(&mut self, c: char) {
+        if !c.is_control() && self.panel_input.len() < 2048 {
+            self.panel_input.push(c);
+        }
+    }
+    pub fn panel_input_backspace(&mut self) {
+        self.panel_input.pop();
+    }
+    pub fn panel_input_set(&mut self, v: &str) {
+        self.panel_input = v.trim().chars().take(2048).collect();
+    }
+    pub fn panel_input_clear(&mut self) {
+        self.panel_input.clear();
     }
 
     fn save_rect(&self) -> Option<Rect> {
@@ -765,18 +851,116 @@ impl Ui {
 
     fn panel_rect(&self) -> Rect {
         let (w, h) = (self.skin_size.0 as i32, self.skin_size.1 as i32);
-        let pw = 430.min((w - 24).max(240));
-        let rows = self.downloads.len().clamp(1, 5) as i32;
-        let ph = 48 + rows * 62 + 10;
+        let pw = 680.min((w - 24).max(300));
+        let ph = match self.panel {
+            PanelKind::Telegram => 560,
+            _ => 440,
+        }
+        .min((h - 24).max(300));
         Rect {
-            x: (w - pw - 12).max(6),
-            y: (h - 62 - ph).max(54),
+            x: ((w - pw) / 2).max(6),
+            y: ((h - ph) / 2).max(6),
             w: pw as u32,
             h: ph as u32,
         }
     }
-    pub fn download_panel_hit(&self, x: f64, y: f64) -> Option<DownloadPanelHit> {
-        if !self.downloads_open {
+    fn btn(f: &mut [u32], w: usize, h: usize, x: i32, y: i32, bw: i32, label: &str, primary: bool) {
+        fill_rect(
+            f,
+            w,
+            h,
+            Rect {
+                x,
+                y,
+                w: bw as u32,
+                h: 36,
+            },
+            if primary { 0x00fa_e100 } else { 0x0032_3232 },
+        );
+        draw_ttf(
+            f,
+            w,
+            h,
+            x + 12,
+            y,
+            36,
+            label,
+            14.0,
+            if primary { 0x0011_1111 } else { 0x00ff_ffff },
+            primary,
+        );
+    }
+    fn input_box(
+        &self,
+        f: &mut [u32],
+        w: usize,
+        h: usize,
+        x: i32,
+        y: i32,
+        bw: i32,
+        placeholder: &str,
+        masked: bool,
+    ) {
+        fill_rect(
+            f,
+            w,
+            h,
+            Rect {
+                x,
+                y,
+                w: bw as u32,
+                h: 40,
+            },
+            0x0012_1212,
+        );
+        fill_rect(
+            f,
+            w,
+            h,
+            Rect {
+                x,
+                y,
+                w: bw as u32,
+                h: 1,
+            },
+            0x0055_5555,
+        );
+        let shown = if self.panel_input.is_empty() {
+            placeholder.to_string()
+        } else if masked {
+            "•".repeat(self.panel_input.chars().count().min(48))
+        } else {
+            self.panel_input.clone()
+        };
+        let color = if self.panel_input.is_empty() {
+            0x0077_7777
+        } else {
+            0x00ff_ffff
+        };
+        // show tail of long links
+        let tail: String = shown
+            .chars()
+            .rev()
+            .take(72)
+            .collect::<String>()
+            .chars()
+            .rev()
+            .collect();
+        draw_ttf(
+            f,
+            w,
+            h,
+            x + 10,
+            y,
+            40,
+            &ellipsize(&tail, 14.0, (bw - 20) as f32),
+            14.0,
+            color,
+            false,
+        );
+    }
+    pub fn panel_hit(&self, x: f64, y: f64) -> Option<PanelHit> {
+        if !self.panel_open() {
             return None;
         }
         let r = self.panel_rect();
@@ -787,28 +971,54 @@ impl Ui {
         {
             return None;
         }
-        if x >= (r.x + r.w as i32 - 38) as f64 && y < (r.y + 42) as f64 {
-            return Some(DownloadPanelHit::Close);
+        let lx = x as i32 - r.x;
+        let ly = y as i32 - r.y;
+        let pw = r.w as i32;
+        if lx >= pw - 44 && ly < 44 {
+            return Some(PanelHit::Close);
         }
-        for i in 0..self.downloads.len().min(5) {
-            let by = r.y + 48 + i as i32 * 62 + 30;
-            if x >= (r.x + r.w as i32 - 112) as f64
-                && x < (r.x + r.w as i32 - 12) as f64
-                && y >= by as f64
-                && y < (by + 24) as f64
-            {
-                return Some(DownloadPanelHit::OpenFolder(i));
+        match self.panel {
+            PanelKind::Downloads => {
+                if ly >= 104 && ly < 140 {
+                    if lx >= pw - 252 && lx < pw - 140 {
+                        return Some(PanelHit::Paste);
+                    }
+                    if lx >= pw - 128 && lx < pw - 16 {
+                        return Some(PanelHit::Primary);
+                    }
+                }
+                for i in 0..self.downloads.len().min(4) {
+                    let by = 156 + i as i32 * 64 + 28;
+                    if lx >= pw - 128 && lx < pw - 16 && ly >= by && ly < by + 28 {
+                        return Some(PanelHit::OpenFolder(i));
+                    }
+                }
             }
+            PanelKind::Telegram => {
+                let by = r.h as i32 - 56;
+                if ly >= by && ly < by + 36 {
+                    if lx >= 16 && lx < 176 {
+                        return Some(PanelHit::OpenSite);
+                    }
+                    if lx >= pw - 252 && lx < pw - 140 {
+                        return Some(PanelHit::Paste);
+                    }
+                    if lx >= pw - 128 && lx < pw - 16 {
+                        return Some(PanelHit::Primary);
+                    }
+                }
+            }
+            PanelKind::None => {}
         }
-        Some(DownloadPanelHit::Consumed)
+        Some(PanelHit::Consumed)
     }
-    /// Rendered panel pixels + rect for the overlay window above video.
-    pub fn download_panel_pixels(&self) -> Option<(Vec<u32>, Rect)> {
-        if !self.downloads_open {
+    pub fn panel_pixels(&self) -> Option<(Vec<u32>, Rect)> {
+        if !self.panel_open() {
             return None;
         }
         let r = self.panel_rect();
         let (w, h) = (r.w as usize, r.h as usize);
+        let pw = r.w as i32;
         let mut f = vec![0x001e_1e20u32; w * h];
         fill_rect(
             &mut f,
@@ -820,155 +1030,281 @@ impl Ui {
                 w: r.w,
                 h: 1,
             },
-            0x0044_4444,
+            0x00fa_e100,
         );
-        draw_ttf(
-            &mut f,
-            w,
-            h,
-            14,
-            4,
-            40,
-            "Downloads",
-            17.0,
-            0x00ff_ffff,
-            true,
-        );
-        draw_ttf(
-            &mut f,
-            w,
-            h,
-            r.w as i32 - 30,
-            4,
-            40,
-            "×",
-            20.0,
-            0x00cc_cccc,
-            false,
-        );
-        if self.downloads.is_empty() {
-            draw_ttf(
-                &mut f,
-                w,
-                h,
-                14,
-                52,
-                30,
-                "No downloads yet",
-                14.0,
-                0x009a_9a9a,
-                false,
-            );
-        }
-        for (i, d) in self.downloads.iter().take(5).enumerate() {
-            let y = 48 + i as i32 * 62;
-            let title = if d.title.is_empty() {
-                "Video".to_string()
-            } else {
-                d.title.clone()
-            };
-            draw_ttf(
-                &mut f,
-                w,
-                h,
-                14,
-                y,
-                24,
-                &ellipsize(&title, 15.0, (r.w as f32 - 130.0).max(80.0)),
-                15.0,
-                0x00ee_eeee,
-                false,
-            );
-            let pct = d.percent.unwrap_or(0.0).clamp(0.0, 100.0);
-            let status = if let Some(e) = &d.error {
-                ellipsize(e, 13.0, 250.0)
-            } else if d.finished {
-                "Saved".to_string()
-            } else {
-                format!(
-                    "{pct:.0}%  {}  {}",
-                    d.speed,
-                    if d.eta.is_empty() {
-                        String::new()
-                    } else {
-                        format!("ETA {}", d.eta)
-                    }
-                )
-            };
-            draw_ttf(
-                &mut f,
-                w,
-                h,
-                14,
-                y + 24,
-                22,
-                &status,
-                13.0,
-                0x00aa_aaaa,
-                false,
-            );
-            // progress rail
-            fill_rect(
-                &mut f,
-                w,
-                h,
-                Rect {
-                    x: 14,
-                    y: y + 50,
-                    w: (r.w - 140).max(40),
-                    h: 4,
-                },
-                0x0033_3333,
-            );
-            let done = (((r.w - 140).max(40) as f64) * pct / 100.0) as u32;
-            if done > 0 {
-                fill_rect(
+        let title = match self.panel {
+            PanelKind::Downloads => "Downloads",
+            PanelKind::Telegram => "Telegram login",
+            PanelKind::None => "",
+        };
+        draw_ttf(&mut f, w, h, 16, 4, 42, title, 19.0, 0x00ff_ffff, true);
+        draw_ttf(&mut f, w, h, pw - 32, 4, 42, "×", 22.0, 0x00cc_cccc, false);
+        match self.panel {
+            PanelKind::Downloads => {
+                draw_ttf(
                     &mut f,
                     w,
                     h,
-                    Rect {
-                        x: 14,
-                        y: y + 50,
-                        w: done,
-                        h: 4,
-                    },
-                    0x00fa_e100,
+                    16,
+                    46,
+                    24,
+                    "Paste a video / Telegram link — download only, no playback:",
+                    14.0,
+                    0x00bb_bbbb,
+                    false,
                 );
+                self.input_box(
+                    &mut f,
+                    w,
+                    h,
+                    16,
+                    72,
+                    pw - 32,
+                    "https://…  (Ctrl+V or Paste)",
+                    false,
+                );
+                Self::btn(&mut f, w, h, pw - 252, 104, 112, "Paste", false);
+                Self::btn(&mut f, w, h, pw - 128, 104, 112, "Download", true);
+                if self.downloads.is_empty() {
+                    draw_ttf(
+                        &mut f,
+                        w,
+                        h,
+                        16,
+                        164,
+                        28,
+                        "No downloads yet",
+                        14.0,
+                        0x009a_9a9a,
+                        false,
+                    );
+                }
+                for (i, d) in self.downloads.iter().take(4).enumerate() {
+                    let y = 156 + i as i32 * 64;
+                    let title = if d.title.is_empty() {
+                        "Video".into()
+                    } else {
+                        d.title.clone()
+                    };
+                    draw_ttf(
+                        &mut f,
+                        w,
+                        h,
+                        16,
+                        y,
+                        24,
+                        &ellipsize(&title, 15.0, (pw - 160) as f32),
+                        15.0,
+                        0x00ee_eeee,
+                        false,
+                    );
+                    let pct = d.percent.unwrap_or(0.0).clamp(0.0, 100.0);
+                    let status = if let Some(e) = &d.error {
+                        ellipsize(e, 13.0, 420.0)
+                    } else if d.finished {
+                        "Saved".into()
+                    } else {
+                        format!(
+                            "{pct:.0}%  {}  {}",
+                            d.speed,
+                            if d.eta.is_empty() {
+                                String::new()
+                            } else {
+                                format!("ETA {}", d.eta)
+                            }
+                        )
+                    };
+                    draw_ttf(
+                        &mut f,
+                        w,
+                        h,
+                        16,
+                        y + 24,
+                        22,
+                        &status,
+                        13.0,
+                        0x00aa_aaaa,
+                        false,
+                    );
+                    let loc =
+                        ellipsize(d.file.as_deref().unwrap_or(&d.dir), 12.0, (pw - 170) as f32);
+                    draw_ttf(&mut f, w, h, 16, y + 44, 18, &loc, 12.0, 0x0077_7777, false);
+                    fill_rect(
+                        &mut f,
+                        w,
+                        h,
+                        Rect {
+                            x: 16,
+                            y: y + 60,
+                            w: (pw - 160).max(40) as u32,
+                            h: 4,
+                        },
+                        0x0033_3333,
+                    );
+                    let done = (((pw - 160).max(40) as f64) * pct / 100.0) as u32;
+                    if done > 0 {
+                        fill_rect(
+                            &mut f,
+                            w,
+                            h,
+                            Rect {
+                                x: 16,
+                                y: y + 60,
+                                w: done,
+                                h: 4,
+                            },
+                            0x00fa_e100,
+                        );
+                    }
+                    Self::btn(&mut f, w, h, pw - 128, y + 28, 112, "Open folder", false);
+                }
             }
-            // open folder button
-            let bx = r.w as i32 - 112;
-            fill_rect(
-                &mut f,
-                w,
-                h,
-                Rect {
-                    x: bx,
-                    y: y + 30,
-                    w: 100,
-                    h: 24,
-                },
-                0x0030_3030,
-            );
-            draw_ttf(
-                &mut f,
-                w,
-                h,
-                bx + 10,
-                y + 30,
-                24,
-                "Open folder",
-                13.0,
-                0x00ff_ffff,
-                false,
-            );
-            let loc = ellipsize(
-                d.file.as_deref().unwrap_or(&d.dir),
-                12.0,
-                (r.w as f32 - 150.0).max(80.0),
-            );
-            draw_ttf(&mut f, w, h, 14, y + 42, 18, &loc, 12.0, 0x0077_7777, false);
+            PanelKind::Telegram => {
+                let lines: Vec<&str> = match self.telegram_stage {
+                    TelegramStage::ApiId => vec![
+                        "One-time setup: Telegram needs your own app credentials.",
+                        "PotMPV ships none — using someone else's would impersonate",
+                        "their app and risk your account. Create yours at",
+                        "my.telegram.org → API development tools, then paste api_id.",
+                        "Stored only on this computer. Session stays only here;",
+                        "no server, no telemetry, open source, log out any time.",
+                    ],
+                    TelegramStage::ApiHash => vec![
+                        "Now paste your api_hash.",
+                        "Stored only on this computer (owner-only file).",
+                    ],
+                    TelegramStage::Qr => vec![
+                        "Scan with Telegram on your phone:",
+                        "Settings → Devices → Link Desktop Device.",
+                        "Your session stays ONLY on this computer.",
+                        "PotMPV only reads the message you paste a link to;",
+                        "it never sends messages or reads your chats.",
+                    ],
+                    TelegramStage::Password => vec![
+                        "Your account has a two-step password.",
+                        "Enter it to finish login. It is sent only to Telegram.",
+                    ],
+                    TelegramStage::Done => {
+                        vec!["Logged in. Paste a t.me series link in Open URL to play it."]
+                    }
+                    TelegramStage::Error => vec!["Login failed. You can try again."],
+                };
+                for (i, l) in lines.iter().enumerate() {
+                    draw_ttf(
+                        &mut f,
+                        w,
+                        h,
+                        16,
+                        52 + i as i32 * 24,
+                        24,
+                        l,
+                        14.0,
+                        0x00bb_bbbb,
+                        false,
+                    );
+                }
+                if self.telegram_stage == TelegramStage::Qr && !self.telegram_qr.is_empty() {
+                    if let Ok(code) = qrcode::QrCode::new(self.telegram_qr.as_bytes()) {
+                        let colors = code.to_colors();
+                        let n = code.width();
+                        let cell = (240 / n.max(1)).max(2);
+                        let size = cell * n;
+                        let ox = (pw - size as i32) / 2;
+                        let oy = 190;
+                        fill_rect(
+                            &mut f,
+                            w,
+                            h,
+                            Rect {
+                                x: ox - 10,
+                                y: oy - 10,
+                                w: (size + 20) as u32,
+                                h: (size + 20) as u32,
+                            },
+                            0x00ff_ffff,
+                        );
+                        for yy in 0..n {
+                            for xx in 0..n {
+                                if colors[yy * n + xx] == qrcode::Color::Dark {
+                                    fill_rect(
+                                        &mut f,
+                                        w,
+                                        h,
+                                        Rect {
+                                            x: ox + (xx * cell) as i32,
+                                            y: oy + (yy * cell) as i32,
+                                            w: cell as u32,
+                                            h: cell as u32,
+                                        },
+                                        0x0000_0000,
+                                    );
+                                }
+                            }
+                        }
+                    }
+                }
+                if !self.telegram_message.is_empty() {
+                    draw_ttf(
+                        &mut f,
+                        w,
+                        h,
+                        16,
+                        r.h as i32 - 150,
+                        24,
+                        &ellipsize(&self.telegram_message, 14.0, (pw - 32) as f32),
+                        14.0,
+                        0x00fa_e100,
+                        false,
+                    );
+                }
+                if matches!(
+                    self.telegram_stage,
+                    TelegramStage::ApiId | TelegramStage::ApiHash | TelegramStage::Password
+                ) {
+                    let ph = match self.telegram_stage {
+                        TelegramStage::ApiId => "api_id (number)",
+                        TelegramStage::ApiHash => "api_hash",
+                        _ => "two-step password",
+                    };
+                    self.input_box(
+                        &mut f,
+                        w,
+                        h,
+                        16,
+                        r.h as i32 - 112,
+                        pw - 32,
+                        ph,
+                        self.telegram_stage != TelegramStage::ApiId,
+                    );
+                }
+                let by = r.h as i32 - 56;
+                Self::btn(&mut f, w, h, 16, by, 160, "my.telegram.org", false);
+                Self::btn(&mut f, w, h, pw - 252, by, 112, "Paste", false);
+                let label = match self.telegram_stage {
+                    TelegramStage::Qr => "Waiting…",
+                    TelegramStage::Done => "Close",
+                    TelegramStage::Error => "Try again",
+                    _ => "Continue",
+                };
+                Self::btn(&mut f, w, h, pw - 128, by, 112, label, true);
+            }
+            PanelKind::None => {}
         }
         Some((f, r))
+    }
+    pub fn draw_panel(&self, frame: &mut [u32], width: u32, height: u32) {
+        if let Some((pixels, r)) = self.panel_pixels() {
+            for yy in 0..r.h as i32 {
+                for xx in 0..r.w as i32 {
+                    let dx = r.x + xx;
+                    let dy = r.y + yy;
+                    if dx >= 0 && dy >= 0 && dx < width as i32 && dy < height as i32 {
+                        frame[dy as usize * width as usize + dx as usize] =
+                            pixels[yy as usize * r.w as usize + xx as usize];
+                    }
+                }
+            }
+        }
     }
 }
 
@@ -1955,5 +2291,30 @@ pub fn mouse_command(
             let _ = volume;
             None
         }
+    }
+}
+
+#[cfg(test)]
+mod panel_tests {
+    use super::*;
+    #[test]
+    fn downloads_and_telegram_panels_render_and_hit() {
+        let mut ui = Ui::new(None, None, 1280, 720);
+        ui.open_downloads_panel();
+        ui.panel_input_set("https://t.me/example/1");
+        let (pixels, rect) = ui.panel_pixels().expect("downloads panel");
+        assert_eq!(pixels.len(), (rect.w * rect.h) as usize);
+        assert_eq!(
+            ui.panel_hit((rect.x + rect.w as i32 - 70) as f64, (rect.y + 120) as f64),
+            Some(PanelHit::Primary)
+        );
+        ui.open_telegram_panel(TelegramStage::Qr, "");
+        ui.set_telegram_qr("tg://login?token=test");
+        let (pixels, rect) = ui.panel_pixels().expect("telegram panel");
+        assert!(pixels.iter().any(|&px| px == 0x00ff_ffff));
+        assert_eq!(
+            ui.panel_hit((rect.x + 20) as f64, (rect.y + 20) as f64),
+            Some(PanelHit::Consumed)
+        );
     }
 }

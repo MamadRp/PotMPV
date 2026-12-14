@@ -476,6 +476,11 @@ fn run_idle(
             return dropped;
         }
         for key in window.drain_keys() {
+            if ui.panel_open() {
+                let _ = crate::gui_mpv::panel_key(ui, key);
+                dirty = true;
+                continue;
+            }
             match key {
                 Key::Escape if menu.is_open() => {
                     menu.close();
@@ -540,6 +545,11 @@ fn run_idle(
                     dirty = true;
                 }
                 MouseKind::LeftDown => {
+                    if let Some(hit) = ui.panel_hit(ev.x, ev.y) {
+                        let _ = crate::gui_mpv::handle_panel_hit(ui, hit);
+                        dirty = true;
+                        continue;
+                    }
                     if menu.is_open() {
                         dirty = true;
                         if let Some(act) = menu.hit(ev.x, ev.y) {
@@ -547,7 +557,7 @@ fn run_idle(
                                 continue;
                             }
                             menu.close();
-                            match apply_idle_menu_action(act, window, ctl, &recent_paths) {
+                            match apply_idle_menu_action(act, window, ui, ctl, &recent_paths) {
                                 IdleAction::None => {}
                                 IdleAction::Open(files) => return files,
                                 IdleAction::Quit => return Vec::new(),
@@ -686,12 +696,17 @@ fn run_idle(
         if menu.is_open() && menu.tick() {
             dirty = true;
         }
+        if ui.panel_open() {
+            crate::gui_mpv::panel_tick(ui);
+            dirty = true;
+        }
         if dirty {
             let (vw, vh) = ui.video_size(w as u32, h as u32);
             let black = vec![0u32; vw as usize * vh as usize];
             let mut frame = ui.compose(&black, &state, w as u32, h as u32);
             ui.draw_skin_labels(&mut frame, w as u32, h as u32, 0, 0);
             ui.draw_playlist(&mut frame, w as u32, h as u32, false);
+            ui.draw_panel(&mut frame, w as u32, h as u32);
             menu.blit(&mut frame, w as u32, h as u32);
             window.present(PresentedFrame {
                 width: w as u32,
@@ -761,6 +776,7 @@ fn idle_menu_state(
 fn apply_idle_menu_action(
     act: MenuAction,
     window: &mut WindowSink,
+    ui: &mut Ui,
     ctl: &mut Controls,
     recent_paths: &[String],
 ) -> IdleAction {
@@ -778,14 +794,18 @@ fn apply_idle_menu_action(
             Some(url) => IdleAction::Open(vec![url]),
             None => IdleAction::None,
         },
-        ShowDownloads => IdleAction::None,
-        DownloadUrl => {
-            if let Some(url) = crate::gui_mpv::pick_url() {
-                if let Some(dir) = crate::gui_mpv::pick_download_dir() {
-                    // Detached in idle state; progress OSD lives in the
-                    // playing loop once any media is open.
-                    let _ = crate::stream::start_download(&url, &dir);
-                }
+        ShowDownloads => {
+            ui.open_downloads_panel();
+            crate::gui_mpv::refresh_downloads_panel(ui);
+            IdleAction::None
+        }
+        TelegramLogin => {
+            crate::gui_mpv::open_telegram_panel(ui);
+            IdleAction::None
+        }
+        TelegramLogout => {
+            if let Some(cfg) = crate::telegram::load_api_config() {
+                let _ = crate::telegram::logout(&cfg);
             }
             IdleAction::None
         }
