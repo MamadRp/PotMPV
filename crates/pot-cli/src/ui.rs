@@ -513,7 +513,7 @@ impl Ui {
             // Font-only boost: stock labels are ~11px; draw them at a
             // legible 15px+ inside the slim original bars.
             let px = if label.cmd.contains("CURRENTTIME") {
-                14.0
+                15.0
             } else {
                 (label.font_size as f32 * 1.35).max(15.0)
             };
@@ -543,7 +543,7 @@ impl Ui {
             };
             let (x, top, box_h) = (x, label.rect.y, label.rect.h as i32);
             let color = if label.cmd.contains("CURRENTTIME") {
-                0x00e8_e8e8
+                0x00ff_ffff
             } else {
                 label.color
             };

@@ -1011,6 +1011,21 @@ impl SkinRenderer {
         self.chrome = chrome;
     }
 
+    /// Compact bottom chrome like the original: seek row 22px,
+    /// transport row 34px (stock skin docks are 25 + 40).
+    fn dock_height(&self, widget: &Widget) -> u32 {
+        let h = widget.height();
+        if matches!(widget.is_dock(), Some("bottom")) {
+            if h == 40 {
+                return self.px(34);
+            }
+            if h == 22 || h == 25 {
+                return self.px(22);
+            }
+        }
+        self.px(h)
+    }
+
     #[allow(unused_assignments)]
     fn layout_children(&mut self, widgets: &[Widget], parent: Rect, canvas: &mut [u32]) {
         // Widgets removed by policy, hidden at runtime (empty codec
@@ -1049,7 +1064,7 @@ impl SkinRenderer {
             }
             let (w, h) = (
                 self.px(widget.width()) as i32,
-                self.px(widget.height()) as i32,
+                self.dock_height(widget) as i32,
             );
             let m = [
                 self.mpx(widget.margins[0]),
@@ -1140,7 +1155,11 @@ impl SkinRenderer {
             } else {
                 self.px(widget.width())
             };
-            let hh = self.px(widget.height());
+            let hh = if parent.h >= 30 && self.dock_height(widget) > parent.h {
+                parent.h
+            } else {
+                self.dock_height(widget)
+            };
             let (mut x, mut y, mut w, mut h) = (parent.x, parent.y, ww, hh);
             match widget.is_dock() {
                 Some("top") => {
@@ -1546,8 +1565,7 @@ impl SkinRenderer {
                         x: (cx - slider.thumb_w as i32 / 2)
                             .clamp(2, (self.width as i32 - slider.thumb_w as i32 - 2).max(2)),
                         y: slider.rect.y
-                            + (slider.rect.h as i32 - slider.thumb_h as i32) / 2
-                            + self.px(5) as i32,
+                            + (slider.rect.h as i32 - slider.thumb_h as i32) / 2,
                         w: slider.thumb_w,
                         h: slider.thumb_h,
                     };
@@ -1561,6 +1579,34 @@ impl SkinRenderer {
                             dest,
                             true,
                         );
+                    }
+                }
+            }
+        }
+        // Clean round knobs centred on the seek/volume rails,
+        // fully inside the row (sprite thumbs clipped at edges).
+        for slider in self.sliders.clone() {
+            if slider.rect.w < 50 {
+                continue;
+            }
+            let frac = match slider.kind {
+                SliderKind::Seek => state.position.clamp(0.0, 1.0),
+                SliderKind::Volume => {
+                    if state.muted { 0.0 } else { state.volume.clamp(0.0, 1.0) }
+                }
+                SliderKind::Other => continue,
+            };
+            let r = if slider.kind == SliderKind::Seek { 6 } else { 5 };
+            let cx = (slider.rect.x + (frac * slider.rect.w as f32) as i32)
+                .clamp(r + 2, self.width as i32 - r - 3);
+            let cy = slider.rect.y + slider.rect.h as i32 / 2;
+            for dy in -r..=r {
+                for dx in -r..=r {
+                    if dx * dx + dy * dy <= r * r {
+                        let (x, y) = (cx + dx, cy + dy);
+                        if x >= 0 && y >= 0 && (x as usize) < self.width as usize && (y as usize) < self.height as usize {
+                            frame[y as usize * self.width as usize + x as usize] = 0x00ff_ffff;
+                        }
                     }
                 }
             }

@@ -2,6 +2,8 @@
 
 # PotMPV
 
+> **PotMPV is inspired by PotPlayer in UI only; the playback engine is built on [mpv](https://mpv.io/).**
+
 ![Beta](https://img.shields.io/badge/status-beta-orange) ![Rust](https://img.shields.io/badge/Rust-000000?logo=rust&logoColor=white) ![Linux](https://img.shields.io/badge/Linux-FCC624?logo=linux&logoColor=black) ![License: MIT](https://img.shields.io/badge/license-MIT-blue)
 
 > [!WARNING]
