@@ -29,7 +29,9 @@ use std::sync::{Arc, Mutex, OnceLock};
 use grammers_client::media::Media;
 use grammers_client::{tl, Client, InvocationError, SignInError};
 use grammers_mtsender::SenderPool;
-use grammers_session::types::{ChannelState, DcOption, PeerId, PeerInfo, UpdateState, UpdatesState};
+use grammers_session::types::{
+    ChannelState, DcOption, PeerId, PeerInfo, UpdateState, UpdatesState,
+};
 use grammers_session::{BoxFuture, Session, SessionData};
 
 pub const TRUST_TEXT: &str = "\
@@ -103,7 +105,9 @@ pub fn load_api_config() -> Option<ApiConfig> {
         }
     }
     match (api_id, api_hash) {
-        (Some(api_id), Some(api_hash)) if !api_hash.is_empty() => Some(ApiConfig { api_id, api_hash }),
+        (Some(api_id), Some(api_hash)) if !api_hash.is_empty() => {
+            Some(ApiConfig { api_id, api_hash })
+        }
         _ => None,
     }
 }
@@ -455,10 +459,7 @@ async fn resolve_document(
                     .map(|s| s.to_string())
                     .unwrap_or_else(|| format!("telegram-{msg_id}.mp4")),
                 size: doc.size().unwrap_or(0) as u64,
-                mime: doc
-                    .mime_type()
-                    .unwrap_or("video/mp4")
-                    .to_string(),
+                mime: doc.mime_type().unwrap_or("video/mp4").to_string(),
             };
             Ok((doc, file))
         }
@@ -524,7 +525,11 @@ pub fn download(
     let client = client(cfg)?;
     let (doc, file) = tg().rt.block_on(resolve_document(&client, &link))?;
     std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
-    let dest = dir.join(&file.name);
+    let dest = dir.join(crate::stream::save_stem(&file.name));
+    if let Ok(mut s) = state.lock() {
+        s.title = file.name.clone();
+        s.dir = dir.display().to_string();
+    }
     let part = PathBuf::from(format!("{}.part", dest.display()));
     let total = file.size.max(1);
     let state2 = state.clone();
@@ -535,11 +540,19 @@ pub fn download(
             .map_err(|e| e.to_string())?;
         use tokio::io::AsyncWriteExt;
         let mut done: u64 = 0;
+        let started = std::time::Instant::now();
         while let Some(chunk) = iter.next().await.map_err(|e| e.to_string())? {
             out.write_all(&chunk).await.map_err(|e| e.to_string())?;
             done += chunk.len() as u64;
             if let Ok(mut s) = state2.lock() {
                 s.percent = Some(done as f64 * 100.0 / total as f64);
+                let secs = started.elapsed().as_secs_f64();
+                if secs > 0.5 {
+                    s.speed = crate::stream::format_rate(done as f64 / secs);
+                    let remain = total.saturating_sub(done) as f64;
+                    let eta = (remain / (done as f64 / secs)) as u64;
+                    s.eta = format!("{:02}:{:02}", eta / 60, eta % 60);
+                }
             }
         }
         out.flush().await.map_err(|e| e.to_string())?;

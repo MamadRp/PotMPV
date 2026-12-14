@@ -23,17 +23,135 @@ use crate::gui_play::{Controls, Options, Repeat};
 use crate::menu::{Menu, MenuAction, MenuChoice, MenuState};
 use crate::mpv::{Mpv, MpvEvent};
 use crate::panels::PlaylistHit;
-use crate::ui::{self, draw_overlay, Overlay, Ui};
-
+use crate::ui::{self, draw_overlay, DownloadPanelHit, DownloadView, Overlay, Ui};
 
 /// X11 id of the player window; external dialogs attach to it so the
 /// window manager keeps them in front instead of opening behind the
 /// player (which made menu clicks look like they did nothing).
 static DIALOG_PARENT: AtomicU64 = AtomicU64::new(0);
 
+/// Local Telegram range URL -> (original t.me link, exact file title),
+/// so the Save button downloads the real source under its real name.
+fn save_sources() -> &'static std::sync::Mutex<std::collections::HashMap<String, (String, String)>>
+{
+    static MAP: std::sync::OnceLock<
+        std::sync::Mutex<std::collections::HashMap<String, (String, String)>>,
+    > = std::sync::OnceLock::new();
+    MAP.get_or_init(|| std::sync::Mutex::new(std::collections::HashMap::new()))
+}
+
+fn download_views(downloads: &[crate::stream::SharedDownload]) -> Vec<DownloadView> {
+    downloads
+        .iter()
+        .filter_map(|dl| {
+            dl.lock().ok().map(|st| DownloadView {
+                title: if st.title.is_empty() {
+                    crate::stream::display_name(&st.url)
+                } else {
+                    st.title.clone()
+                },
+                percent: st.percent,
+                speed: st.speed.clone(),
+                eta: st.eta.clone(),
+                dir: st.dir.clone(),
+                file: st.file.clone(),
+                error: st.error.clone(),
+                finished: st.finished,
+            })
+        })
+        .collect()
+}
+
+fn sync_downloads(ui: &Ui, overlay: &mut Option<pot_gui::x11::OverlayWindow>) {
+    match ui.download_panel_pixels() {
+        Some((pixels, rect)) => {
+            if let Some(o) = overlay.as_mut() {
+                o.set_rect(rect.x, rect.y, rect.w, rect.h);
+                o.set_visible(true);
+                let _ = o.present(&pixels, rect.w, rect.h);
+                o.raise();
+            }
+        }
+        None => {
+            if let Some(o) = overlay.as_mut() {
+                o.set_visible(false);
+            }
+        }
+    }
+}
+
+/// Start (or resume) saving the playing stream into ~/Videos/PotMPV
+/// under its exact title. Returns false if already downloading it.
+fn start_save(
+    source: &str,
+    title: &str,
+    downloads: &mut Vec<crate::stream::SharedDownload>,
+) -> bool {
+    if downloads.iter().any(|dl| {
+        dl.lock()
+            .map_or(false, |st| st.url == source && !st.finished)
+    }) {
+        return false;
+    }
+    let dir = crate::stream::save_dir();
+    if crate::stream::is_telegram(source) && crate::telegram::has_session() {
+        if let Some(cfg) = crate::telegram::load_api_config() {
+            let state = std::sync::Arc::new(std::sync::Mutex::new(crate::stream::DownloadState {
+                url: source.to_string(),
+                title: title.to_string(),
+                dir: dir.display().to_string(),
+                ..Default::default()
+            }));
+            downloads.push(state.clone());
+            let source = source.to_string();
+            std::thread::spawn(move || {
+                match crate::telegram::download(&cfg, &source, &dir, &state) {
+                    Ok(path) => {
+                        if let Ok(mut st) = state.lock() {
+                            st.percent = Some(100.0);
+                            st.file = Some(path.display().to_string());
+                            st.finished = true;
+                        }
+                    }
+                    Err(e) => {
+                        if let Ok(mut st) = state.lock() {
+                            st.error = Some(e);
+                            st.finished = true;
+                        }
+                    }
+                }
+            });
+            return true;
+        }
+    }
+    downloads.push(crate::stream::start_download_named(
+        source,
+        &dir,
+        Some(title),
+    ));
+    true
+}
+
+pub(crate) fn pot_log(msg: &str) {
+    if let Some(home) = std::env::var_os("HOME") {
+        let dir = std::path::Path::new(&home).join(".config/pot");
+        let _ = std::fs::create_dir_all(&dir);
+        if let Ok(mut f) = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(dir.join("pot.log"))
+        {
+            use std::io::Write;
+            let _ = writeln!(f, "{msg}");
+        }
+    }
+    eprintln!("{msg}");
+}
+
 fn zenity_command() -> std::process::Command {
     let mut cmd = std::process::Command::new("zenity");
-    cmd.arg("--modal");
+    // No --modal: a modal transient of a fullscreen/always-on-top player
+    // can end up invisible on Cinnamon; --attach alone keeps it in front.
     let parent = DIALOG_PARENT.load(Ordering::Relaxed);
     if parent != 0 {
         cmd.arg(format!("--attach={parent}"));
@@ -70,8 +188,14 @@ pub fn run(
     db: Option<&pot_db::MediaDb>,
     deadline: Option<Instant>,
 ) -> Result<(), String> {
-    let mut files: Vec<String> = files.iter().map(|f| crate::stream::normalize_url(f)).collect();
-    let mut originals: Vec<String> = originals.iter().map(|f| crate::stream::normalize_url(f)).collect();
+    let mut files: Vec<String> = files
+        .iter()
+        .map(|f| crate::stream::normalize_url(f))
+        .collect();
+    let mut originals: Vec<String> = originals
+        .iter()
+        .map(|f| crate::stream::normalize_url(f))
+        .collect();
     if let Some(id) = window.xlib_window() {
         DIALOG_PARENT.store(id, Ordering::Relaxed);
     }
@@ -83,6 +207,7 @@ pub fn run(
     // server has no XFixes (the menu is then composed into the frame, but
     // hidden behind the native video child until the window is moved).
     let mut overlay = (
+        pot_gui::x11::OverlayWindow::new(parent).ok(),
         pot_gui::x11::OverlayWindow::new(parent).ok(),
         pot_gui::x11::OverlayWindow::new(parent).ok(),
     );
@@ -488,6 +613,7 @@ fn play_track(
     overlay: &mut (
         Option<pot_gui::x11::OverlayWindow>,
         Option<pot_gui::x11::OverlayWindow>,
+        Option<pot_gui::x11::OverlayWindow>,
     ),
     window: &mut WindowSink,
     ui: &mut Ui,
@@ -669,6 +795,7 @@ fn play_track(
     if let Some(o) = overlay.1.as_mut() {
         o.set_visible(false);
     }
+    sync_downloads(ui, &mut overlay.2);
     if !probed {
         ui.set_media_info("", "", 0, false, false);
     }
@@ -876,15 +1003,44 @@ fn play_track(
                 }
             }
             ui.set_net_speed(&label);
+            let (src, ttl) = save_sources()
+                .lock()
+                .ok()
+                .and_then(|m| m.get(path).cloned())
+                .unwrap_or_else(|| (path.to_string(), display_title.clone()));
+            let active = downloads
+                .iter()
+                .any(|dl| dl.lock().map_or(false, |st| st.url == src && !st.finished));
+            let saved = downloads.iter().any(|dl| {
+                dl.lock().map_or(false, |st| {
+                    st.url == src && st.finished && st.error.is_none()
+                })
+            });
+            ui.set_save_visible(
+                is_url && loaded && !failed_idle,
+                if active {
+                    "Saving"
+                } else if saved {
+                    "Saved"
+                } else {
+                    "Save"
+                },
+            );
+            let _ = ttl;
+            ui.set_downloads(download_views(downloads));
+            if ui.downloads_open() {
+                sync_downloads(ui, &mut overlay.2);
+            }
             dirty = true;
         }
         // Download progress OSD + completion (file joins the playlist).
         if !downloads.is_empty() && last_dl_osd.elapsed() >= Duration::from_secs(1) {
             last_dl_osd = Instant::now();
             let mut finished_files: Vec<String> = Vec::new();
-            downloads.retain(|dl| {
-                let Ok(st) = dl.lock() else { return false };
-                if st.finished {
+            for dl in downloads.iter() {
+                let Ok(mut st) = dl.lock() else { continue };
+                if st.finished && !st.notified {
+                    st.notified = true;
                     if let Some(err) = &st.error {
                         show(mpv, &format!("Download failed: {err}"));
                     } else if let Some(file) = &st.file {
@@ -894,17 +1050,15 @@ fn play_track(
                         );
                         finished_files.push(file.clone());
                     }
-                    false
-                } else {
+                } else if !st.finished {
                     if let Some(pct) = st.percent {
                         show(
                             mpv,
                             &format!("Downloading {pct:.1}%  {}  ETA {}", st.speed, st.eta),
                         );
                     }
-                    true
                 }
-            });
+            }
             for file in finished_files {
                 if std::path::Path::new(&file).is_file() && !files.contains(&file) {
                     files.push(file.clone());
@@ -1038,6 +1192,10 @@ fn play_track(
                     menu.close();
                     sync_menu(&menu, overlay);
                     dirty = true;
+                } else if ui.downloads_open() {
+                    ui.set_downloads_open(false);
+                    sync_downloads(ui, &mut overlay.2);
+                    dirty = true;
                 } else if ui.playlist_open() {
                     ui.close_playlist();
                     dirty = true;
@@ -1119,6 +1277,7 @@ fn play_track(
                                 &recent_paths,
                                 downloads,
                             );
+                            sync_downloads(ui, &mut overlay.2);
                             if next != Action::None {
                                 action = next;
                                 break;
@@ -1127,6 +1286,56 @@ fn play_track(
                             menu.close();
                             sync_menu(&menu, overlay);
                         }
+                        continue;
+                    }
+                    if let Some(ph) = ui.download_panel_hit(ev.x, ev.y) {
+                        match ph {
+                            DownloadPanelHit::Close => {
+                                ui.set_downloads_open(false);
+                                sync_downloads(ui, &mut overlay.2);
+                            }
+                            DownloadPanelHit::OpenFolder(i) => {
+                                let dir = downloads
+                                    .get(i)
+                                    .and_then(|dl| {
+                                        dl.lock().ok().map(|st| {
+                                            st.file
+                                                .as_ref()
+                                                .and_then(|f| {
+                                                    std::path::Path::new(f)
+                                                        .parent()
+                                                        .map(|p| p.display().to_string())
+                                                })
+                                                .unwrap_or_else(|| st.dir.clone())
+                                        })
+                                    })
+                                    .unwrap_or_else(|| {
+                                        crate::stream::save_dir().display().to_string()
+                                    });
+                                let _ = std::fs::create_dir_all(&dir);
+                                let _ = std::process::Command::new("xdg-open").arg(&dir).spawn();
+                            }
+                            DownloadPanelHit::Consumed => {}
+                        }
+                        dirty = true;
+                        continue;
+                    }
+                    if ui.save_hit(ev.x, ev.y) && is_url {
+                        let (src, ttl) = save_sources()
+                            .lock()
+                            .ok()
+                            .and_then(|m| m.get(path).cloned())
+                            .unwrap_or_else(|| (path.to_string(), display_title.clone()));
+                        if start_save(&src, &ttl, downloads) {
+                            show(
+                                mpv,
+                                &format!("Saving to {}", crate::stream::save_dir().display()),
+                            );
+                        }
+                        ui.set_downloads(download_views(downloads));
+                        ui.set_downloads_open(true);
+                        sync_downloads(ui, &mut overlay.2);
+                        dirty = true;
                         continue;
                     }
                     if ui.time_hit(ev.x, ev.y) {
@@ -2118,6 +2327,7 @@ fn sync_menu(
     overlay: &mut (
         Option<pot_gui::x11::OverlayWindow>,
         Option<pot_gui::x11::OverlayWindow>,
+        Option<pot_gui::x11::OverlayWindow>,
     ),
 ) {
     fn present(
@@ -2195,7 +2405,7 @@ fn apply_menu_action(
             None => Action::None,
         },
         TelegramLogin => {
-            eprintln!("pot: Telegram login dialog opening");
+            pot_log("pot: Telegram login dialog opening");
             show(mpv, "Telegram: opening login dialog...");
             match telegram_login_dialog() {
                 Ok(name) => show(mpv, &format!("Telegram: logged in as {name}")),
@@ -2213,12 +2423,19 @@ fn apply_menu_action(
             }
             Action::None
         }
+        ShowDownloads => {
+            ui.set_downloads(download_views(downloads));
+            ui.set_downloads_open(true);
+            Action::None
+        }
         DownloadUrl => {
             // If the current track is a stream, offer it first; the
             // dialog still lets the user paste any other link.
             let url = pick_url();
             match url.and_then(|u| pick_download_dir().map(|dir| (u, dir))) {
-                Some((url, dir)) if crate::stream::is_telegram(&url) && crate::telegram::has_session() => {
+                Some((url, dir))
+                    if crate::stream::is_telegram(&url) && crate::telegram::has_session() =>
+                {
                     if let Some(cfg) = crate::telegram::load_api_config() {
                         let state = std::sync::Arc::new(std::sync::Mutex::new(
                             crate::stream::DownloadState {
@@ -2253,6 +2470,8 @@ fn apply_menu_action(
                 }
                 None => {}
             }
+            ui.set_downloads(download_views(downloads));
+            ui.set_downloads_open(true);
             Action::None
         }
         TogglePlaylist => {
@@ -2896,9 +3115,11 @@ fn telegram_stream(url: &str) -> Result<String, String> {
     if !crate::telegram::has_session() {
         return Err("Telegram: public link (log in from Open menu for series files)".into());
     }
-    let cfg = crate::telegram::load_api_config()
-        .ok_or("Telegram: API credentials missing")?;
+    let cfg = crate::telegram::load_api_config().ok_or("Telegram: API credentials missing")?;
     let (local, file) = crate::telegram::stream_url(&cfg, url)?;
+    if let Ok(mut m) = save_sources().lock() {
+        m.insert(local.clone(), (url.to_string(), file.name.clone()));
+    }
     eprintln!(
         "pot: telegram streaming {} ({:.1} MiB) via local range server",
         file.name,
@@ -2913,6 +3134,11 @@ fn zenity_entry(title: &str, text: &str, hide: bool) -> Option<String> {
         args.push("--hide-text");
     }
     let out = zenity_command().args(&args).output().ok()?;
+    pot_log(&format!(
+        "pot: zenity entry {title}: status={} stderr={}",
+        out.status,
+        String::from_utf8_lossy(&out.stderr).trim()
+    ));
     if out.status.success() {
         let v = String::from_utf8_lossy(&out.stdout).trim().to_string();
         if !v.is_empty() {
@@ -2923,9 +3149,17 @@ fn zenity_entry(title: &str, text: &str, hide: bool) -> Option<String> {
 }
 
 fn zenity_info(title: &str, text: &str) {
-    let _ = zenity_command()
+    match zenity_command()
         .args(["--info", "--title", title, "--text", text, "--width=560"])
-        .output();
+        .output()
+    {
+        Ok(out) => pot_log(&format!(
+            "pot: zenity info {title}: status={} stderr={}",
+            out.status,
+            String::from_utf8_lossy(&out.stderr).trim()
+        )),
+        Err(e) => pot_log(&format!("pot: zenity info {title} failed to start: {e}")),
+    }
 }
 
 /// First login needs the user's own Telegram app credentials
@@ -2935,6 +3169,9 @@ fn ensure_api_config() -> Result<crate::telegram::ApiConfig, String> {
     if let Some(cfg) = crate::telegram::load_api_config() {
         return Ok(cfg);
     }
+    let _ = std::process::Command::new("xdg-open")
+        .arg("https://my.telegram.org/apps")
+        .spawn();
     zenity_info(
         "Telegram login — one-time setup",
         "Telegram requires every app to have its own API credentials.\n\
@@ -2949,8 +3186,8 @@ fn ensure_api_config() -> Result<crate::telegram::ApiConfig, String> {
     let api_id: i32 = zenity_entry("Telegram api_id", "Paste your api_id (a number):", false)
         .and_then(|v| v.parse().ok())
         .ok_or("cancelled")?;
-    let api_hash = zenity_entry("Telegram api_hash", "Paste your api_hash:", true)
-        .ok_or("cancelled")?;
+    let api_hash =
+        zenity_entry("Telegram api_hash", "Paste your api_hash:", true).ok_or("cancelled")?;
     let cfg = crate::telegram::ApiConfig { api_id, api_hash };
     crate::telegram::save_api_config(&cfg)?;
     Ok(cfg)

@@ -120,7 +120,15 @@ pub fn is_telegram(url: &str) -> bool {
         .or_else(|| lower.strip_prefix("http://"))
         .unwrap_or(&lower);
     let host = rest.split('/').next().unwrap_or("");
-    matches!(host, "t.me" | "www.t.me" | "telegram.me" | "www.telegram.me" | "telegram.dog" | "www.telegram.dog")
+    matches!(
+        host,
+        "t.me"
+            | "www.t.me"
+            | "telegram.me"
+            | "www.telegram.me"
+            | "telegram.dog"
+            | "www.telegram.dog"
+    )
 }
 
 /// Normalise a pasted link: bare `t.me/channel/123` gets a scheme, and
@@ -139,7 +147,11 @@ pub fn normalize_url(text: &str) -> String {
         let path = rest.splitn(2, '/').nth(1).unwrap_or("");
         let path = path.split(['?', '#']).next().unwrap_or("");
         let parts: Vec<&str> = path.split('/').filter(|p| !p.is_empty()).collect();
-        let parts: &[&str] = if parts.first() == Some(&"s") { &parts[1..] } else { &parts };
+        let parts: &[&str] = if parts.first() == Some(&"s") {
+            &parts[1..]
+        } else {
+            &parts
+        };
         if parts.len() >= 2 && parts[0] != "c" && parts[1].chars().all(|c| c.is_ascii_digit()) {
             return format!("https://t.me/{}/{}", parts[0], parts[1]);
         }
@@ -308,6 +320,12 @@ pub struct DownloadState {
     pub file: Option<String>,
     pub error: Option<String>,
     pub finished: bool,
+    /// Exact video title (or file stem) shown in the download manager.
+    pub title: String,
+    /// Destination folder shown in the download manager.
+    pub dir: String,
+    /// Completion/error already announced in the OSD.
+    pub notified: bool,
 }
 
 pub type SharedDownload = std::sync::Arc<std::sync::Mutex<DownloadState>>;
@@ -350,28 +368,65 @@ pub fn format_rate(bytes_per_sec: f64) -> String {
     }
 }
 
+/// Filename-safe exact title: only path separators / NUL are replaced,
+/// everything else (spaces, Persian, episode names) is preserved.
+pub fn save_stem(title: &str) -> String {
+    let stem = title.trim().replace(['/', '\\', '\0'], "-");
+    let stem = stem.trim().trim_end_matches('.').trim();
+    if stem.is_empty() {
+        "video".to_string()
+    } else {
+        stem.chars().take(180).collect()
+    }
+}
+
+/// Default Save destination: ~/Videos/PotMPV.
+pub fn save_dir() -> std::path::PathBuf {
+    let home = std::env::var_os("HOME")
+        .map(std::path::PathBuf::from)
+        .unwrap_or_else(|| std::path::PathBuf::from("."));
+    home.join("Videos").join("PotMPV")
+}
+
 /// Start downloading `url` into `dir` in a background thread. The file
 /// name comes from the stream title; progress lands in the shared state.
 pub fn start_download(url: &str, dir: &std::path::Path) -> SharedDownload {
+    start_download_named(url, dir, None)
+}
+
+/// Like `start_download`, but the saved file is named exactly after
+/// `title` (the playing video's title). `--continue` resumes a partial
+/// `.part`, so Save completes what buffering already fetched.
+pub fn start_download_named(
+    url: &str,
+    dir: &std::path::Path,
+    title: Option<&str>,
+) -> SharedDownload {
     let normalized = normalize_url(url);
     let url = normalized.as_str();
     let state: SharedDownload = std::sync::Arc::new(std::sync::Mutex::new(DownloadState {
         url: url.to_string(),
+        title: title.map(save_stem).unwrap_or_default(),
+        dir: dir.display().to_string(),
         ..DownloadState::default()
     }));
     let shared = state.clone();
     let url = url.to_string();
     let dir = dir.to_path_buf();
+    let title = title.map(|t| t.to_string());
     std::thread::spawn(move || {
         if is_youtube(&url) {
             ensure_youtube_support();
         }
         let _ = std::fs::create_dir_all(&dir);
         let tool = ytdlp_path();
-        let template = dir
-            .join("%(title).180B [%(id)s].%(ext)s")
-            .to_string_lossy()
-            .into_owned();
+        let template = match &title {
+            // Literal exact title; %% escapes yt-dlp template syntax.
+            Some(t) => dir.join(format!("{}.%(ext)s", save_stem(t).replace('%', "%%"))),
+            None => dir.join("%(title)s.%(ext)s"),
+        }
+        .to_string_lossy()
+        .into_owned();
         let child = Command::new(&tool)
             .args([
                 "--js-runtimes",
@@ -508,6 +563,14 @@ mod tests {
     }
 
     #[test]
+    fn save_stem_keeps_exact_title() {
+        assert_eq!(save_stem("Jeyran Ep 12"), "Jeyran Ep 12");
+        assert_eq!(save_stem("قسمت ۱۲ جیران"), "قسمت ۱۲ جیران");
+        assert_eq!(save_stem("a/b"), "a-b");
+        assert!(save_dir().ends_with("Videos/PotMPV"));
+    }
+
+    #[test]
     fn parses_ytdlp_progress() {
         let (pct, speed, eta) =
             parse_progress("[download]  12.3% of  1.40GiB at    2.40MiB/s ETA 08:31").unwrap();
@@ -524,7 +587,10 @@ mod tests {
         assert!(is_telegram("https://t.me/europa_press/613"));
         assert!(is_telegram("t.me/europa_press/613"));
         assert!(!is_telegram("https://example.com/t.me/x/1"));
-        assert_eq!(normalize_url("t.me/europa_press/613"), "https://t.me/europa_press/613");
+        assert_eq!(
+            normalize_url("t.me/europa_press/613"),
+            "https://t.me/europa_press/613"
+        );
         assert_eq!(
             normalize_url("https://telegram.me/s/europa_press/613?single"),
             "https://t.me/europa_press/613"

@@ -286,7 +286,11 @@ pub fn run(a: &Args) -> Result<(), String> {
 
     // No media: the idle window still opens files (O key, skin Open button,
     // drag & drop) and then falls through into normal playback.
-    let mut originals: Vec<String> = a.positional().iter().map(|f| crate::stream::normalize_url(f)).collect();
+    let mut originals: Vec<String> = a
+        .positional()
+        .iter()
+        .map(|f| crate::stream::normalize_url(f))
+        .collect();
     if originals.is_empty() {
         originals = run_idle(&mut window, &mut ui, &mut ctl, db.as_ref(), deadline);
         if originals.is_empty() {
@@ -774,6 +778,7 @@ fn apply_idle_menu_action(
             Some(url) => IdleAction::Open(vec![url]),
             None => IdleAction::None,
         },
+        ShowDownloads => IdleAction::None,
         DownloadUrl => {
             if let Some(url) = crate::gui_mpv::pick_url() {
                 if let Some(dir) = crate::gui_mpv::pick_download_dir() {

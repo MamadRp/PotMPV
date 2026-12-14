@@ -37,6 +37,31 @@ pub struct Ui {
     net_speed: String,
     time_remaining: bool,
     playlist: Playlist,
+    /// Save button in the bottom bar, only while streaming.
+    save_visible: bool,
+    save_label: String,
+    downloads_open: bool,
+    downloads: Vec<DownloadView>,
+}
+
+/// One row of the download-manager panel.
+#[derive(Debug, Clone, Default)]
+pub struct DownloadView {
+    pub title: String,
+    pub percent: Option<f64>,
+    pub speed: String,
+    pub eta: String,
+    pub dir: String,
+    pub file: Option<String>,
+    pub error: Option<String>,
+    pub finished: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum DownloadPanelHit {
+    Close,
+    OpenFolder(usize),
+    Consumed,
 }
 
 impl Ui {
@@ -58,6 +83,10 @@ impl Ui {
             net_speed: String::new(),
             time_remaining: false,
             playlist: Playlist::default(),
+            save_visible: false,
+            save_label: "Save".into(),
+            downloads_open: false,
+            downloads: Vec::new(),
         };
         let found = skin_path.map(Path::to_path_buf).or_else(find_default_skin);
         if let Some(path) = found {
@@ -398,6 +427,7 @@ impl Ui {
             }
             let layout = chrome::Layout::new(width, height);
             layout.draw_text(frame, &self.title, position_ms, duration_ms, &badges);
+            self.draw_save_button(frame, width, height);
             if duration_ms == 0 && self.title.is_empty() {
                 draw_center_logo(frame, width as usize, height as usize, layout.video());
             }
@@ -553,6 +583,7 @@ impl Ui {
             draw_center_logo(frame, w, h, skin.video_rect());
         }
         draw_crisp_icons(frame, w, h, skin);
+        self.draw_save_button(frame, width, height);
         draw_window_frame(frame, w, h);
     }
 
@@ -591,6 +622,9 @@ impl Ui {
         })
     }
     pub fn hit(&self, x: f64, y: f64) -> Option<SkinHit> {
+        if self.save_hit(x, y) {
+            return Some(SkinHit::Command("CMD_SAVE_STREAM".into()));
+        }
         if let Some(skin) = self.skin.as_ref() {
             // Title-bar cluster is redrawn by us (pin removed, four even
             // cells); hits must match the drawing, not the skin slots.
@@ -609,6 +643,332 @@ impl Ui {
             return skin.hit_test(x as i32, y as i32);
         }
         chrome::Layout::new(self.skin_size.0, self.skin_size.1).hit(x, y)
+    }
+
+    pub fn set_save_visible(&mut self, visible: bool, label: &str) {
+        self.save_visible = visible;
+        if self.save_label != label {
+            self.save_label = label.to_string();
+        }
+    }
+    pub fn downloads_open(&self) -> bool {
+        self.downloads_open
+    }
+    pub fn set_downloads_open(&mut self, open: bool) {
+        self.downloads_open = open;
+    }
+    pub fn set_downloads(&mut self, views: Vec<DownloadView>) {
+        self.downloads = views;
+    }
+
+    fn save_rect(&self) -> Option<Rect> {
+        if !self.save_visible {
+            return None;
+        }
+        let (w, h) = (self.skin_size.0 as i32, self.skin_size.1 as i32);
+        if w < 420 {
+            return None;
+        }
+        if self.skin.is_some() {
+            // Clean cell left of the list button, inside the 34px
+            // transport row; same flat bar, no extra frame.
+            Some(Rect {
+                x: w - 118,
+                y: h - 30,
+                w: 68,
+                h: 25,
+            })
+        } else {
+            Some(Rect {
+                x: w - 252,
+                y: h - 42,
+                w: 68,
+                h: 30,
+            })
+        }
+    }
+    pub fn save_hit(&self, x: f64, y: f64) -> bool {
+        self.save_rect().map_or(false, |r| {
+            x >= r.x as f64
+                && x < (r.x + r.w as i32) as f64
+                && y >= r.y as f64
+                && y < (r.y + r.h as i32) as f64
+        })
+    }
+    fn draw_save_button(&self, frame: &mut [u32], width: u32, height: u32) {
+        let Some(r) = self.save_rect() else { return };
+        let (w, h) = (width as usize, height as usize);
+        let hover = self.hover.map_or(false, |(x, y)| {
+            x >= r.x as f64
+                && x < (r.x + r.w as i32) as f64
+                && y >= r.y as f64
+                && y < (r.y + r.h as i32) as f64
+        });
+        fill_rect(
+            frame,
+            w,
+            h,
+            r,
+            if hover { 0x0038_3838 } else { 0x002c_2c2c },
+        );
+        // download arrow + tray, crisp white/yellow
+        let cx = r.x + 14;
+        let cy = r.y + r.h as i32 / 2;
+        fill_rect(
+            frame,
+            w,
+            h,
+            Rect {
+                x: cx - 1,
+                y: cy - 7,
+                w: 2,
+                h: 9,
+            },
+            0x00fa_e100,
+        );
+        fill_polygon_aa(
+            frame,
+            w,
+            h,
+            &[(0.0, 0.0), (10.0, 0.0), (5.0, 6.0)],
+            None,
+            (cx - 5) as f32,
+            (cy + 1) as f32,
+            1.0,
+            0x00fa_e100,
+        );
+        fill_rect(
+            frame,
+            w,
+            h,
+            Rect {
+                x: cx - 6,
+                y: cy + 8,
+                w: 12,
+                h: 2,
+            },
+            0x00fa_e100,
+        );
+        draw_ttf(
+            frame,
+            w,
+            h,
+            r.x + 26,
+            r.y,
+            r.h as i32,
+            &self.save_label,
+            14.0,
+            0x00ff_ffff,
+            false,
+        );
+    }
+
+    fn panel_rect(&self) -> Rect {
+        let (w, h) = (self.skin_size.0 as i32, self.skin_size.1 as i32);
+        let pw = 430.min((w - 24).max(240));
+        let rows = self.downloads.len().clamp(1, 5) as i32;
+        let ph = 48 + rows * 62 + 10;
+        Rect {
+            x: (w - pw - 12).max(6),
+            y: (h - 62 - ph).max(54),
+            w: pw as u32,
+            h: ph as u32,
+        }
+    }
+    pub fn download_panel_hit(&self, x: f64, y: f64) -> Option<DownloadPanelHit> {
+        if !self.downloads_open {
+            return None;
+        }
+        let r = self.panel_rect();
+        if !(x >= r.x as f64
+            && x < (r.x + r.w as i32) as f64
+            && y >= r.y as f64
+            && y < (r.y + r.h as i32) as f64)
+        {
+            return None;
+        }
+        if x >= (r.x + r.w as i32 - 38) as f64 && y < (r.y + 42) as f64 {
+            return Some(DownloadPanelHit::Close);
+        }
+        for i in 0..self.downloads.len().min(5) {
+            let by = r.y + 48 + i as i32 * 62 + 30;
+            if x >= (r.x + r.w as i32 - 112) as f64
+                && x < (r.x + r.w as i32 - 12) as f64
+                && y >= by as f64
+                && y < (by + 24) as f64
+            {
+                return Some(DownloadPanelHit::OpenFolder(i));
+            }
+        }
+        Some(DownloadPanelHit::Consumed)
+    }
+    /// Rendered panel pixels + rect for the overlay window above video.
+    pub fn download_panel_pixels(&self) -> Option<(Vec<u32>, Rect)> {
+        if !self.downloads_open {
+            return None;
+        }
+        let r = self.panel_rect();
+        let (w, h) = (r.w as usize, r.h as usize);
+        let mut f = vec![0x001e_1e20u32; w * h];
+        fill_rect(
+            &mut f,
+            w,
+            h,
+            Rect {
+                x: 0,
+                y: 0,
+                w: r.w,
+                h: 1,
+            },
+            0x0044_4444,
+        );
+        draw_ttf(
+            &mut f,
+            w,
+            h,
+            14,
+            4,
+            40,
+            "Downloads",
+            17.0,
+            0x00ff_ffff,
+            true,
+        );
+        draw_ttf(
+            &mut f,
+            w,
+            h,
+            r.w as i32 - 30,
+            4,
+            40,
+            "×",
+            20.0,
+            0x00cc_cccc,
+            false,
+        );
+        if self.downloads.is_empty() {
+            draw_ttf(
+                &mut f,
+                w,
+                h,
+                14,
+                52,
+                30,
+                "No downloads yet",
+                14.0,
+                0x009a_9a9a,
+                false,
+            );
+        }
+        for (i, d) in self.downloads.iter().take(5).enumerate() {
+            let y = 48 + i as i32 * 62;
+            let title = if d.title.is_empty() {
+                "Video".to_string()
+            } else {
+                d.title.clone()
+            };
+            draw_ttf(
+                &mut f,
+                w,
+                h,
+                14,
+                y,
+                24,
+                &ellipsize(&title, 15.0, (r.w as f32 - 130.0).max(80.0)),
+                15.0,
+                0x00ee_eeee,
+                false,
+            );
+            let pct = d.percent.unwrap_or(0.0).clamp(0.0, 100.0);
+            let status = if let Some(e) = &d.error {
+                ellipsize(e, 13.0, 250.0)
+            } else if d.finished {
+                "Saved".to_string()
+            } else {
+                format!(
+                    "{pct:.0}%  {}  {}",
+                    d.speed,
+                    if d.eta.is_empty() {
+                        String::new()
+                    } else {
+                        format!("ETA {}", d.eta)
+                    }
+                )
+            };
+            draw_ttf(
+                &mut f,
+                w,
+                h,
+                14,
+                y + 24,
+                22,
+                &status,
+                13.0,
+                0x00aa_aaaa,
+                false,
+            );
+            // progress rail
+            fill_rect(
+                &mut f,
+                w,
+                h,
+                Rect {
+                    x: 14,
+                    y: y + 50,
+                    w: (r.w - 140).max(40),
+                    h: 4,
+                },
+                0x0033_3333,
+            );
+            let done = (((r.w - 140).max(40) as f64) * pct / 100.0) as u32;
+            if done > 0 {
+                fill_rect(
+                    &mut f,
+                    w,
+                    h,
+                    Rect {
+                        x: 14,
+                        y: y + 50,
+                        w: done,
+                        h: 4,
+                    },
+                    0x00fa_e100,
+                );
+            }
+            // open folder button
+            let bx = r.w as i32 - 112;
+            fill_rect(
+                &mut f,
+                w,
+                h,
+                Rect {
+                    x: bx,
+                    y: y + 30,
+                    w: 100,
+                    h: 24,
+                },
+                0x0030_3030,
+            );
+            draw_ttf(
+                &mut f,
+                w,
+                h,
+                bx + 10,
+                y + 30,
+                24,
+                "Open folder",
+                13.0,
+                0x00ff_ffff,
+                false,
+            );
+            let loc = ellipsize(
+                d.file.as_deref().unwrap_or(&d.dir),
+                12.0,
+                (r.w as f32 - 150.0).max(80.0),
+            );
+            draw_ttf(&mut f, w, h, 14, y + 42, 18, &loc, 12.0, 0x0077_7777, false);
+        }
+        Some((f, r))
     }
 }
 
