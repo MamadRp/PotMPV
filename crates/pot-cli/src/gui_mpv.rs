@@ -10,7 +10,7 @@
 //! frame, so the 60 fps surface is not coupled to the UI.
 
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
 use pot_core::commands::Command;
@@ -24,6 +24,22 @@ use crate::menu::{Menu, MenuAction, MenuChoice, MenuState};
 use crate::mpv::{Mpv, MpvEvent};
 use crate::panels::PlaylistHit;
 use crate::ui::{self, draw_overlay, Overlay, Ui};
+
+
+/// X11 id of the player window; external dialogs attach to it so the
+/// window manager keeps them in front instead of opening behind the
+/// player (which made menu clicks look like they did nothing).
+static DIALOG_PARENT: AtomicU64 = AtomicU64::new(0);
+
+fn zenity_command() -> std::process::Command {
+    let mut cmd = std::process::Command::new("zenity");
+    cmd.arg("--modal");
+    let parent = DIALOG_PARENT.load(Ordering::Relaxed);
+    if parent != 0 {
+        cmd.arg(format!("--attach={parent}"));
+    }
+    cmd
+}
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum Action {
@@ -56,6 +72,9 @@ pub fn run(
 ) -> Result<(), String> {
     let mut files: Vec<String> = files.iter().map(|f| crate::stream::normalize_url(f)).collect();
     let mut originals: Vec<String> = originals.iter().map(|f| crate::stream::normalize_url(f)).collect();
+    if let Some(id) = window.xlib_window() {
+        DIALOG_PARENT.store(id, Ordering::Relaxed);
+    }
     let parent = window
         .xlib_window()
         .ok_or_else(|| "engine: window has no X11 handle".to_string())?;
@@ -2176,6 +2195,8 @@ fn apply_menu_action(
             None => Action::None,
         },
         TelegramLogin => {
+            eprintln!("pot: Telegram login dialog opening");
+            show(mpv, "Telegram: opening login dialog...");
             match telegram_login_dialog() {
                 Ok(name) => show(mpv, &format!("Telegram: logged in as {name}")),
                 Err(e) => show(mpv, &format!("Telegram login: {e}")),
@@ -2568,7 +2589,7 @@ fn aspect_props(
 /// Both run synchronously, which is fine: the menu is closed while the
 /// modal file picker is up.
 pub(crate) fn pick_files() -> Vec<String> {
-    if let Ok(out) = std::process::Command::new("zenity")
+    if let Ok(out) = zenity_command()
         .args([
             "--file-selection",
             "--multiple",
@@ -2612,7 +2633,7 @@ pub(crate) fn pick_files() -> Vec<String> {
 /// Paste-a-link dialog for streaming (YouTube etc. via yt-dlp, direct
 /// HLS/HTTP straight to mpv).
 pub(crate) fn pick_url() -> Option<String> {
-    if let Ok(out) = std::process::Command::new("zenity")
+    if let Ok(out) = zenity_command()
         .args([
             "--entry",
             "--title=Open URL",
@@ -2655,7 +2676,7 @@ pub(crate) fn pick_download_dir() -> Option<PathBuf> {
         home.join("Videos").join("PotMPV")
     });
     let _ = std::fs::create_dir_all(&default);
-    let chosen = if let Ok(out) = std::process::Command::new("zenity")
+    let chosen = if let Ok(out) = zenity_command()
         .args([
             "--file-selection",
             "--directory",
@@ -2700,7 +2721,7 @@ pub(crate) fn pick_download_dir() -> Option<PathBuf> {
 }
 
 fn pick_subtitle_file() -> Option<String> {
-    if let Ok(out) = std::process::Command::new("zenity")
+    if let Ok(out) = zenity_command()
         .args([
             "--file-selection",
             "--title=Load subtitle",
@@ -2891,7 +2912,7 @@ fn zenity_entry(title: &str, text: &str, hide: bool) -> Option<String> {
     if hide {
         args.push("--hide-text");
     }
-    let out = std::process::Command::new("zenity").args(&args).output().ok()?;
+    let out = zenity_command().args(&args).output().ok()?;
     if out.status.success() {
         let v = String::from_utf8_lossy(&out.stdout).trim().to_string();
         if !v.is_empty() {
@@ -2902,7 +2923,7 @@ fn zenity_entry(title: &str, text: &str, hide: bool) -> Option<String> {
 }
 
 fn zenity_info(title: &str, text: &str) {
-    let _ = std::process::Command::new("zenity")
+    let _ = zenity_command()
         .args(["--info", "--title", title, "--text", text, "--width=560"])
         .output();
 }
@@ -2996,7 +3017,7 @@ fn telegram_login_dialog() -> Result<String, String> {
             // the QR opens in the system image viewer next to the
             // trust-text dialog.
             let _ = std::process::Command::new("xdg-open").arg(&png).spawn();
-            dialog = std::process::Command::new("zenity")
+            dialog = zenity_command()
                 .args([
                     "--info",
                     "--title=Telegram login",
