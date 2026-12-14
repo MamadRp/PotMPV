@@ -15,3 +15,7 @@ docs/ours-capture/
 *.bak
 *~
 dist/
+bot/data/
+bot/logs/
+bot/.env
+bot/bin/

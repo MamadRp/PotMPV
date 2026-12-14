@@ -1162,12 +1162,11 @@ impl Ui {
             PanelKind::Telegram => {
                 let lines: Vec<&str> = match self.telegram_stage {
                     TelegramStage::ApiId => vec![
-                        "One-time setup: Telegram needs your own app credentials.",
-                        "PotMPV ships none — using someone else's would impersonate",
-                        "their app and risk your account. Create yours at",
-                        "my.telegram.org → API development tools, then paste api_id.",
-                        "Stored only on this computer. Session stays only here;",
-                        "no server, no telemetry, open source, log out any time.",
+                        "Forward the episode file to my Telegram bot",
+                        "(or send it a YouTube link). It replies with a link.",
+                        "Paste that link below and it plays here with",
+                        "buffering and seeking. No login, no setup —",
+                        "the bot only sees what you forward to it.",
                     ],
                     TelegramStage::ApiHash => vec![
                         "Now paste your api_hash.",
@@ -1262,7 +1261,7 @@ impl Ui {
                     TelegramStage::ApiId | TelegramStage::ApiHash | TelegramStage::Password
                 ) {
                     let ph = match self.telegram_stage {
-                        TelegramStage::ApiId => "api_id (number)",
+                        TelegramStage::ApiId => "bot link (https://.../s/CODE)",
                         TelegramStage::ApiHash => "api_hash",
                         _ => "two-step password",
                     };

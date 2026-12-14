@@ -124,42 +124,16 @@ MIT for PotMPV's own code — see [LICENSE](LICENSE). mpv/libmpv and
 FFmpeg keep their own licences (GPL/LGPL family); details in LICENSE.
 
 
-## Telegram playback
+## Telegram & YouTube via my bot
 
-Paste a public Telegram post link (`https://t.me/channel/123`) into
-Open URL and it plays right in the player; Download stream saves it to
-a folder you pick. No account needed for public video posts.
+Forward an episode file to my Telegram bot — or send it a YouTube
+link — and it replies with a link. Paste that link into PotMPV
+(Open URL) and it plays with buffering and seeking; Save keeps it
+in `~/Videos/PotMPV` under its exact title.
 
-**Series episodes and files** are documents, and Telegram only serves
-those to a logged-in account — so PotMPV can log in like Telegram
-Desktop does: Open menu → **Telegram: log in (QR)**, scan the QR code
-with your phone (Settings → Devices → Link Desktop Device). After
-that, pasting a `t.me/...` link to an episode — public or private
-channel you joined — streams it in the player with read-ahead
-buffering and seeking, and Download stream saves the whole file.
+No login, no account setup: the bot only sees what you forward to
+it. Public `t.me/...` post links also play directly in Open URL.
 
-One-time setup: Telegram requires every app to have its own API
-credentials, and I ship none (embedding someone else's would
-impersonate their app and risk your account). Create yours at
-[my.telegram.org](https://my.telegram.org) → API development tools;
-the login dialog asks for the `api_id`/`api_hash` once and stores them
-only on your computer (`~/.config/pot/telegram-api.toml`, owner-only).
-
-### Privacy — read this before logging in
-
-- Your session stays **only on your computer**
-  (`~/.config/pot/telegram.session`, owner-only permissions). PotMPV
-  has **no server and no telemetry**; it talks only to Telegram's own
-  data centers, exactly like Telegram Desktop.
-- The code is open source — audit it, especially
-  `crates/pot-cli/src/telegram.rs`.
-- Honestly: a logged-in session can do what your account can do.
-  PotMPV only reads the message you paste a link to and downloads its
-  media; it never sends messages or reads your chats. But the session
-  file itself is a credential — treat it like a password.
-- **Log out any time**: Open menu → Telegram: log out. That terminates
-  the session on Telegram's side and deletes the local file. You can
-  also kill it from your phone: Settings → Devices.
 
 ## YouTube streaming (no login, no cookies)
 

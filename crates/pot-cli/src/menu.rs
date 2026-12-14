@@ -501,9 +501,9 @@ impl Menu {
                 entry("Downloads...".into(), MenuAction::ShowDownloads, false),
                 entry(
                     if self.state.telegram_logged_in {
-                        "Telegram: log out".into()
+                        "Telegram bot (series)...".into()
                     } else {
-                        "Telegram: log in (QR)...".into()
+                        "Telegram bot (series)...".into()
                     },
                     if self.state.telegram_logged_in {
                         MenuAction::TelegramLogout

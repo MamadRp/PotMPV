@@ -146,13 +146,14 @@ fn telegram_panel_state() -> &'static std::sync::Mutex<TelegramPanelState> {
     ST.get_or_init(|| std::sync::Mutex::new(TelegramPanelState::default()))
 }
 pub fn open_telegram_panel(ui: &mut Ui) {
-    pot_log("pot: Telegram internal login panel opening");
-    if crate::telegram::load_api_config().is_some() {
-        ui.open_telegram_panel(TelegramStage::Qr, "Starting QR login…");
-        start_qr_login();
-    } else {
-        ui.open_telegram_panel(TelegramStage::ApiId, "");
-    }
+    // Bot flow: no login, no api_id. Forward the episode to the bot,
+    // paste the link it replies with, and it plays here.
+    ui.open_telegram_panel(TelegramStage::ApiId, "");
+}
+fn pending_bot_link() -> &'static std::sync::Mutex<Option<String>> {
+    static P: std::sync::OnceLock<std::sync::Mutex<Option<String>>> =
+        std::sync::OnceLock::new();
+    P.get_or_init(|| std::sync::Mutex::new(None))
 }
 fn start_qr_login() {
     let Some(cfg) = crate::telegram::load_api_config() else {
@@ -219,14 +220,16 @@ pub fn panel_tick(ui: &mut Ui) {
 }
 fn telegram_primary(ui: &mut Ui) -> Option<String> {
     match ui.telegram_stage() {
-        TelegramStage::ApiId => match ui.panel_input().trim().parse::<i32>() {
-            Ok(id) => {
-                telegram_panel_state().lock().unwrap().api_id = Some(id);
-                ui.set_telegram_stage(TelegramStage::ApiHash, "");
+        TelegramStage::ApiId => {
+            let link = ui.panel_input().trim().to_string();
+            if link.starts_with("http://") || link.starts_with("https://") {
+                *pending_bot_link().lock().unwrap() = Some(link);
+                ui.close_panel();
                 None
+            } else {
+                Some("Paste the full link the bot gave you".into())
             }
-            Err(_) => Some("api_id must be a number".into()),
-        },
+        }
         TelegramStage::ApiHash => {
             let hash = ui.panel_input().trim().to_string();
             let id = telegram_panel_state().lock().unwrap().api_id;
@@ -1110,6 +1113,10 @@ fn play_track(
 
         if ui.playlist_tick() {
             dirty = true;
+        }
+        if let Some(link) = pending_bot_link().lock().unwrap().take() {
+            action = Action::OpenFiles(vec![link]);
+            break;
         }
         if ui.panel_open() {
             panel_tick(ui);
