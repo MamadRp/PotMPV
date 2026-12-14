@@ -8,115 +8,219 @@
 <link rel="icon" href="logo.svg" type="image/svg+xml">
 <style>
   * { box-sizing: border-box; margin: 0; padding: 0; }
+  html { scroll-behavior: smooth; }
   body {
-    font-family: -apple-system, "Segoe UI", Roboto, "DejaVu Sans", sans-serif;
-    background: radial-gradient(1100px 550px at 50% -10%, #26262e 0%, #101013 55%, #0b0b0d 100%);
-    color: #ececec; min-height: 100vh; line-height: 1.65;
+    font-family: -apple-system, BlinkMacSystemFont, "SF Pro Display", "Segoe UI", Roboto, "DejaVu Sans", sans-serif;
+    background: #000; color: #f5f5f7; line-height: 1.5;
+    -webkit-font-smoothing: antialiased; overflow-x: hidden;
   }
-  .wrap { max-width: 880px; margin: 0 auto; padding: 56px 22px 72px; text-align: center; }
-  .logo { width: 148px; height: 148px; filter: drop-shadow(0 14px 34px rgba(0,0,0,.65)); }
-  h1 { font-size: 64px; letter-spacing: .5px; margin-top: 18px; }
-  .tag { font-size: 21px; color: #a9a9b3; margin-top: 6px; }
-  .badges { margin-top: 20px; display: flex; gap: 8px; justify-content: center; flex-wrap: wrap; }
-  .badge { border: 1px solid #34343d; background: #17171c; color: #c9c9d1;
-           padding: 4px 14px; border-radius: 999px; font-size: 13.5px; }
-  .badge.beta { border-color: #8a5a12; color: #f2b632; }
-  .story { max-width: 680px; margin: 34px auto 0; font-size: 17.5px; color: #d6d6dd; }
-  .story p + p { margin-top: 14px; }
-  .buttons { margin-top: 38px; display: flex; gap: 14px; justify-content: center; flex-wrap: wrap; }
-  .btn { display: inline-block; text-decoration: none; font-weight: 700; font-size: 17px;
-         padding: 15px 32px; border-radius: 12px; transition: transform .12s ease, background .12s ease; }
-  .btn:hover { transform: translateY(-2px); }
-  .btn.download { background: #f2b632; color: #16130a; box-shadow: 0 10px 28px rgba(242,182,50,.25); }
-  .btn.download:hover { background: #ffc44d; }
-  .btn.ghost { background: #1b1b21; color: #ececec; border: 1px solid #34343d; }
-  .btn.ghost:hover { background: #23232b; }
-  .install { max-width: 680px; margin: 26px auto 0; text-align: left; }
-  .install code { display: block; background: #141419; border: 1px solid #2a2a33; border-radius: 10px;
-                  padding: 14px 18px; font-size: 14.5px; color: #c9e7c9; overflow-x: auto; white-space: nowrap; }
-  .warn { max-width: 680px; margin: 34px auto 0; background: rgba(242,182,50,.07);
-          border: 1px solid rgba(242,182,50,.45); border-radius: 14px; padding: 20px 24px; font-size: 16px; }
-  .warn strong { color: #f2b632; }
-  .warn a { color: #f2b632; }
-  h2 { font-size: 30px; margin: 58px 0 22px; }
-  .features { display: grid; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr));
-              gap: 14px; text-align: left; }
-  .card { background: #15151a; border: 1px solid #282832; border-radius: 14px; padding: 20px 22px; }
-  .card h3 { font-size: 17px; margin-bottom: 7px; }
-  .card p { font-size: 14.5px; color: #a9a9b3; }
-  footer { margin-top: 64px; color: #7c7c87; font-size: 14px; }
-  footer a { color: #a9a9b3; }
+  ::selection { background: #f2b632; color: #000; }
+  nav {
+    position: fixed; inset: 0 0 auto 0; z-index: 50;
+    display: flex; align-items: center; justify-content: space-between;
+    padding: 14px clamp(20px, 5vw, 56px);
+    background: rgba(10,10,12,.55);
+    backdrop-filter: saturate(180%) blur(20px);
+    -webkit-backdrop-filter: saturate(180%) blur(20px);
+    border-bottom: 1px solid rgba(255,255,255,.08);
+  }
+  nav .brand { display: flex; align-items: center; gap: 10px; font-weight: 700; font-size: 17px; letter-spacing: -.02em; }
+  nav .brand img { width: 28px; height: 28px; }
+  nav .links { display: flex; gap: clamp(16px, 3vw, 34px); align-items: center; font-size: 14px; }
+  nav a { color: #d6d6dd; text-decoration: none; transition: color .2s; }
+  nav a:hover { color: #fff; }
+  nav .pill { background: #f2b632; color: #16130a !important; font-weight: 700; padding: 8px 18px; border-radius: 999px; transition: transform .2s, background .2s; }
+  nav .pill:hover { background: #ffc44d; transform: scale(1.04); }
+  section { position: relative; padding: clamp(90px, 14vh, 160px) clamp(22px, 6vw, 72px); }
+  .inner { max-width: 1080px; margin: 0 auto; }
+  .hero {
+    min-height: 100svh; display: flex; align-items: center; text-align: center;
+    background:
+      radial-gradient(900px 520px at 50% -5%, rgba(242,182,50,.16), transparent 60%),
+      radial-gradient(1100px 700px at 85% 110%, rgba(70,80,180,.18), transparent 60%),
+      radial-gradient(800px 600px at 8% 90%, rgba(180,60,90,.10), transparent 60%),
+      linear-gradient(180deg, #0a0a0d 0%, #000 100%);
+  }
+  .hero .inner { width: 100%; }
+  .hero .logo { width: clamp(120px, 18vw, 180px); height: auto; filter: drop-shadow(0 24px 60px rgba(242,182,50,.28)); animation: float 7s ease-in-out infinite; }
+  @keyframes float { 0%,100% { transform: translateY(0); } 50% { transform: translateY(-12px); } }
+  .eyebrow { margin-top: 34px; font-size: 15px; font-weight: 700; letter-spacing: .28em; text-transform: uppercase; color: #f2b632; }
+  h1 {
+    margin-top: 14px; font-size: clamp(64px, 13vw, 148px); line-height: .98;
+    font-weight: 800; letter-spacing: -.045em;
+    background: linear-gradient(180deg, #fff 30%, #9a9aa6 100%);
+    -webkit-background-clip: text; background-clip: text; color: transparent;
+  }
+  .hero .sub { margin: 30px auto 0; max-width: 640px; font-size: clamp(20px, 3vw, 28px); line-height: 1.4; color: #a1a1aa; letter-spacing: -.01em; }
+  .hero .sub strong { color: #f5f5f7; font-weight: 600; }
+  .cta { margin-top: 46px; display: flex; gap: 16px; justify-content: center; flex-wrap: wrap; }
+  .btn { display: inline-block; text-decoration: none; font-weight: 700; font-size: 18px; padding: 18px 40px; border-radius: 999px; transition: transform .25s cubic-bezier(.2,.9,.3,1.4), background .2s, box-shadow .25s; }
+  .btn:hover { transform: translateY(-3px) scale(1.02); }
+  .btn.download { background: #f2b632; color: #16130a; box-shadow: 0 16px 44px rgba(242,182,50,.32); }
+  .btn.download:hover { background: #ffc44d; box-shadow: 0 22px 54px rgba(242,182,50,.42); }
+  .btn.ghost { color: #f5f5f7; background: rgba(255,255,255,.06); border: 1px solid rgba(255,255,255,.16); backdrop-filter: blur(12px); -webkit-backdrop-filter: blur(12px); }
+  .btn.ghost:hover { background: rgba(255,255,255,.12); }
+  .hero .fine { margin-top: 26px; font-size: 14.5px; color: #6e6e78; }
+  .hero .fine b { color: #f2b632; font-weight: 600; }
+  .story { text-align: center; background: linear-gradient(180deg, #000, #08080b 40%, #000); }
+  .story h2, .features h2, .get h2 { font-size: clamp(40px, 7vw, 76px); font-weight: 800; letter-spacing: -.04em; line-height: 1.05; }
+  .grad { background: linear-gradient(92deg, #f2b632, #ff7a59 55%, #c86bfa); -webkit-background-clip: text; background-clip: text; color: transparent; }
+  .story p { margin: 34px auto 0; max-width: 720px; font-size: clamp(18px, 2.4vw, 22px); line-height: 1.65; color: #a1a1aa; }
+  .story p strong { color: #f5f5f7; font-weight: 600; }
+  .story a { color: #f2b632; text-decoration: none; }
+  .story a:hover { text-decoration: underline; }
+  .stats { display: grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); gap: 16px; margin-top: 70px; text-align: center; }
+  .stat { padding: 36px 18px; border-radius: 24px; background: rgba(255,255,255,.04); border: 1px solid rgba(255,255,255,.09); backdrop-filter: blur(16px); -webkit-backdrop-filter: blur(16px); }
+  .stat .num { font-size: clamp(36px, 5vw, 54px); font-weight: 800; letter-spacing: -.03em; }
+  .stat .lbl { margin-top: 6px; font-size: 14.5px; color: #8e8e98; }
+  .features { background: radial-gradient(1000px 600px at 50% 0%, rgba(70,80,180,.12), transparent 60%), #000; }
+  .features h2 { text-align: center; }
+  .grid { margin-top: 64px; display: grid; gap: 18px; grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); }
+  .card {
+    padding: 38px 34px; border-radius: 28px; text-align: left;
+    background: linear-gradient(160deg, rgba(255,255,255,.07), rgba(255,255,255,.02));
+    border: 1px solid rgba(255,255,255,.10);
+    backdrop-filter: blur(18px); -webkit-backdrop-filter: blur(18px);
+    transition: transform .35s cubic-bezier(.2,.9,.3,1.2), border-color .3s;
+  }
+  .card:hover { transform: translateY(-6px); border-color: rgba(242,182,50,.45); }
+  .card .icon { font-size: 36px; line-height: 1; }
+  .card h3 { margin-top: 20px; font-size: 23px; font-weight: 700; letter-spacing: -.02em; }
+  .card p { margin-top: 10px; font-size: 16.5px; line-height: 1.6; color: #a1a1aa; }
+  .get { text-align: center; background: radial-gradient(900px 520px at 50% 115%, rgba(242,182,50,.15), transparent 60%), #000; }
+  .get p.lead { margin: 28px auto 0; max-width: 620px; font-size: clamp(18px,2.4vw,21px); color: #a1a1aa; line-height: 1.6; }
+  .terminal { margin: 44px auto 0; max-width: 640px; text-align: left; border-radius: 20px; overflow: hidden; background: rgba(18,18,22,.85); border: 1px solid rgba(255,255,255,.12); backdrop-filter: blur(16px); -webkit-backdrop-filter: blur(16px); box-shadow: 0 30px 70px rgba(0,0,0,.55); }
+  .terminal .bar { display: flex; gap: 8px; padding: 14px 18px; border-bottom: 1px solid rgba(255,255,255,.08); }
+  .terminal .dot { width: 12px; height: 12px; border-radius: 50%; }
+  .terminal code { display: block; padding: 22px 24px; overflow-x: auto; white-space: nowrap; font-family: ui-monospace, "SF Mono", Menlo, Consolas, monospace; font-size: 15.5px; color: #c9e7c9; }
+  .warn { margin: 56px auto 0; max-width: 720px; padding: 36px 40px; border-radius: 28px; background: rgba(242,182,50,.06); border: 1px solid rgba(242,182,50,.35); backdrop-filter: blur(16px); -webkit-backdrop-filter: blur(16px); font-size: 17.5px; line-height: 1.65; color: #d6d6dd; }
+  .warn strong { color: #f2b632; font-size: 20px; }
+  .warn a { color: #f2b632; font-weight: 600; }
+  footer { padding: 56px 22px 72px; text-align: center; color: #6e6e78; font-size: 14.5px; border-top: 1px solid rgba(255,255,255,.07); }
+  footer img { width: 40px; height: 40px; opacity: .9; margin-bottom: 16px; }
+  footer a { color: #a1a1aa; text-decoration: none; }
+  footer a:hover { color: #fff; }
+  .reveal { opacity: 0; transform: translateY(44px); transition: opacity .9s ease, transform .9s cubic-bezier(.2,.8,.25,1); }
+  .reveal.in { opacity: 1; transform: none; }
+  .reveal.d1 { transition-delay: .08s; } .reveal.d2 { transition-delay: .16s; } .reveal.d3 { transition-delay: .24s; }
+  @media (prefers-reduced-motion: reduce) {
+    .reveal { opacity: 1; transform: none; transition: none; }
+    .hero .logo { animation: none; }
+    html { scroll-behavior: auto; }
+  }
 </style>
 </head>
 <body>
-<div class="wrap">
-  <img class="logo" src="logo.svg" alt="PotMPV logo">
-  <h1>PotMPV</h1>
-  <p class="tag">Linux Video Player</p>
-  <div class="badges">
-    <span class="badge beta">Beta — full of bugs</span>
-    <span class="badge">Rust</span>
-    <span class="badge">mpv engine</span>
-    <span class="badge">Linux</span>
-    <span class="badge">MIT</span>
-  </div>
 
-  <div class="story">
-    <p>I missed PotPlayer on Linux, so I built my own player.</p>
-    <p>PotMPV is inspired by PotPlayer in UI only; the playback engine is
-       built on <a href="https://mpv.io" style="color:#f2b632">mpv</a>, and the
-       whole thing is written in Rust. mpv is a great player with a bad UI —
-       I think this is the right balance.</p>
+<nav>
+  <a class="brand" href="#"><img src="logo.svg" alt="">PotMPV</a>
+  <div class="links">
+    <a href="#story">Story</a>
+    <a href="#features">Features</a>
+    <a href="https://github.com/MamadRp/PotMPV">GitHub</a>
+    <a class="pill" href="https://github.com/MamadRp/PotMPV/releases/latest">Download</a>
   </div>
+</nav>
 
-  <div class="buttons">
-    <a class="btn download" href="https://github.com/MamadRp/PotMPV/releases/latest">⬇ Download .deb</a>
-    <a class="btn ghost" href="https://github.com/MamadRp/PotMPV">View on GitHub</a>
+<section class="hero">
+  <div class="inner">
+    <img class="logo" src="logo.svg" alt="PotMPV logo">
+    <p class="eyebrow">Linux Video Player</p>
+    <h1>PotMPV</h1>
+    <p class="sub">I missed PotPlayer on Linux,<br>so <strong>I built my own player.</strong></p>
+    <div class="cta">
+      <a class="btn download" href="https://github.com/MamadRp/PotMPV/releases/latest">⬇ Download .deb</a>
+      <a class="btn ghost" href="https://github.com/MamadRp/PotMPV">View on GitHub</a>
+    </div>
+    <p class="fine"><b>Beta</b> · Rust · mpv engine · MIT · free &amp; open source</p>
   </div>
+</section>
 
-  <div class="install">
-    <code>sudo apt install ./potmpv_0.1.0-beta_amd64.deb</code>
+<section class="story" id="story">
+  <div class="inner">
+    <h2 class="reveal">The player I wanted.<br><span class="grad">Built by me.</span></h2>
+    <p class="reveal d1">PotMPV is inspired by PotPlayer in <strong>UI only</strong> — the playback
+      engine is built on <a href="https://mpv.io">mpv</a>, and the whole thing is
+      written in <strong>Rust</strong>.</p>
+    <p class="reveal d2">mpv is a great player with a bad UI. Linux players had the features,
+      but they were ugly and never felt right — especially streaming and buffering.
+      I think this is <strong>the right balance</strong>.</p>
+    <div class="stats">
+      <div class="stat reveal"><div class="num">60 fps</div><div class="lbl">hardware-decoded playback</div></div>
+      <div class="stat reveal d1"><div class="num">Rust</div><div class="lbl">written from scratch</div></div>
+      <div class="stat reveal d2"><div class="num">mpv</div><div class="lbl">engine underneath</div></div>
+      <div class="stat reveal d3"><div class="num">.deb</div><div class="lbl">one-file install</div></div>
+    </div>
   </div>
+</section>
 
-  <div class="warn">
-    <strong>🐛 Beta version — full of problems and bugs.</strong><br>
-    Found a problem? Please tell me! Report every bug through
-    <a href="https://github.com/MamadRp/PotMPV/issues">GitHub Issues</a> —
-    and to the experts and pros out there: I especially want to hear from you.
-    Point out my mistakes; your criticism is exactly how PotMPV becomes great. 🙏
+<section class="features" id="features">
+  <div class="inner">
+    <h2 class="reveal">Everything I missed.<br><span class="grad">Nothing I didn't.</span></h2>
+    <div class="grid">
+      <div class="card reveal"><div class="icon">▶️</div><h3>Real 60 fps playback</h3>
+        <p>libmpv with hardware decode (VA-API) and Vulkan presentation.</p></div>
+      <div class="card reveal d1"><div class="icon">🌐</div><h3>Streaming</h3>
+        <p>Open a YouTube or other web URL and play it directly, with a
+           read-ahead buffer that downloads ahead while you watch.</p></div>
+      <div class="card reveal d2"><div class="icon">⬇️</div><h3>Download while you watch</h3>
+        <p>Save the full stream to a folder you pick, with live progress
+           and a network speed readout.</p></div>
+      <div class="card reveal"><div class="icon">🎚️</div><h3>Buffered seek bar</h3>
+        <p>See exactly how much is already downloaded under the seek bar.</p></div>
+      <div class="card reveal d1"><div class="icon">📋</div><h3>Playlist &amp; browser</h3>
+        <p>Add, remove and reorder items, drag &amp; drop files, built-in
+           file browser tab.</p></div>
+      <div class="card reveal d2"><div class="icon">💬</div><h3>Subtitles</h3>
+        <p>SRT/VTT/ASS and embedded tracks, external files by menu or
+           drag &amp; drop, correct Persian/Arabic RTL shaping.</p></div>
+      <div class="card reveal"><div class="icon">🔊</div><h3>Audio &amp; sync</h3>
+        <p>Track selection, audio/subtitle sync in milliseconds, volume
+           normalization.</p></div>
+      <div class="card reveal d1"><div class="icon">ℹ️</div><h3>Codec boxes</h3>
+        <p>Video/audio codec, channels and hardware vs software decode,
+           fed by real engine data.</p></div>
+    </div>
   </div>
+</section>
 
-  <h2>Features</h2>
-  <div class="features">
-    <div class="card"><h3>▶ Real 60 fps playback</h3>
-      <p>libmpv with hardware decode (VA-API) and Vulkan presentation.</p></div>
-    <div class="card"><h3>🌐 Streaming</h3>
-      <p>Open a YouTube or other web URL and play it directly, with a
-         read-ahead buffer that downloads ahead while you watch.</p></div>
-    <div class="card"><h3>⬇ Download while you watch</h3>
-      <p>Save the full stream to a folder you pick, with live progress
-         and a network speed readout.</p></div>
-    <div class="card"><h3>🎚 Buffered seek bar</h3>
-      <p>See exactly how much is already downloaded under the seek bar.</p></div>
-    <div class="card"><h3>📋 Playlist &amp; browser</h3>
-      <p>Add, remove and reorder items, drag &amp; drop files, built-in
-         file browser tab.</p></div>
-    <div class="card"><h3>💬 Subtitles</h3>
-      <p>SRT/VTT/ASS and embedded tracks, external files by menu or
-         drag &amp; drop, correct Persian/Arabic RTL shaping.</p></div>
-    <div class="card"><h3>🔊 Audio &amp; sync</h3>
-      <p>Track selection, audio/subtitle sync in milliseconds, volume
-         normalization.</p></div>
-    <div class="card"><h3>ℹ Codec boxes</h3>
-      <p>Video/audio codec, channels and hardware vs software decode,
-         fed by real engine data.</p></div>
+<section class="get">
+  <div class="inner">
+    <h2 class="reveal">Get <span class="grad">PotMPV</span></h2>
+    <p class="lead reveal d1">Download the .deb, install it, and play. That's it.</p>
+    <div class="cta reveal d2">
+      <a class="btn download" href="https://github.com/MamadRp/PotMPV/releases/latest">⬇ Download .deb</a>
+    </div>
+    <div class="terminal reveal d3">
+      <div class="bar">
+        <span class="dot" style="background:#ff5f57"></span>
+        <span class="dot" style="background:#febc2e"></span>
+        <span class="dot" style="background:#28c840"></span>
+      </div>
+      <code>sudo apt install ./potmpv_0.1.0-beta_amd64.deb</code>
+    </div>
+    <div class="warn reveal">
+      <strong>🐛 Beta version — full of problems and bugs.</strong><br>
+      Found a problem? Please tell me! Report every bug through
+      <a href="https://github.com/MamadRp/PotMPV/issues">GitHub Issues</a> —
+      and to the experts and pros out there: I especially want to hear from you.
+      Point out my mistakes; your criticism is exactly how PotMPV becomes great. 🙏
+    </div>
   </div>
+</section>
 
-  <footer>
-    Built by me, <a href="https://github.com/MamadRp">MamadRp</a> ·
-    <a href="https://github.com/MamadRp/PotMPV">Source code</a> ·
-    <a href="https://github.com/MamadRp/PotMPV/issues">Report a bug</a>
-  </footer>
-</div>
+<footer>
+  <img src="logo.svg" alt="PotMPV logo"><br>
+  Built by me, <a href="https://github.com/MamadRp">MamadRp</a> ·
+  <a href="https://github.com/MamadRp/PotMPV">Source code</a> ·
+  <a href="https://github.com/MamadRp/PotMPV/issues">Report a bug</a>
+</footer>
+
+<script>
+  const io = new IntersectionObserver(entries => {
+    for (const e of entries) if (e.isIntersecting) { e.target.classList.add('in'); io.unobserve(e.target); }
+  }, { threshold: 0.12 });
+  document.querySelectorAll('.reveal').forEach(el => io.observe(el));
+</script>
 </body>
 </html>
