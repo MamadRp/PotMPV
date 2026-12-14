@@ -1044,6 +1044,12 @@ fn play_track(
                         }
                         continue;
                     }
+                    if ui.time_hit(ev.x, ev.y) {
+                        ctl.time_remaining = !ctl.time_remaining;
+                        ui.set_time_remaining(ctl.time_remaining);
+                        dirty = true;
+                        continue;
+                    }
                     // The playlist dock is above the skin and owns clicks in
                     // its rectangle before any skin hit-testing happens.
                     if let Some(ph) = ui.playlist_hit(

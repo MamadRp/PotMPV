@@ -35,6 +35,7 @@ pub struct Ui {
     /// Live network rate label ("2.4 MB/s") for the skin download-rate
     /// box; empty hides the box (local files show nothing).
     net_speed: String,
+    time_remaining: bool,
     playlist: Playlist,
 }
 
@@ -55,6 +56,7 @@ impl Ui {
             media_hw: false,
             media_hdr: false,
             net_speed: String::new(),
+            time_remaining: false,
             playlist: Playlist::default(),
         };
         let found = skin_path.map(Path::to_path_buf).or_else(find_default_skin);
@@ -409,49 +411,103 @@ impl Ui {
         // file-name label is drawn by the loop below, on the clean strip.
         let bar_h = skin.video_rect().y;
         if bar_h >= 24 && w > 220 {
-            let bg = frame.get(2 * w + 16).copied().unwrap_or(0x001e1e1e) & 0x00ff_ffff;
+            let bg = frame
+                .get((bar_h / 2) as usize * w + w / 2)
+                .copied()
+                .unwrap_or(0x0022_2222)
+                & 0x00ff_ffff;
+            // One clean label: cover the whole baked-in branding strip
+            // (dropdown label + title slot) with the bar background,
+            // then a single PotMPV with its dropdown arrow.
             fill_rect(
                 frame,
                 w,
                 h,
                 Rect {
-                    x: 8,
-                    y: 2,
-                    w: 62,
-                    h: (bar_h - 4) as u32,
-                },
-                bg,
-            );
-            fill_rect(
-                frame,
-                w,
-                h,
-                Rect {
-                    x: 100,
-                    y: 2,
-                    w: 110,
-                    h: (bar_h - 4) as u32,
+                    x: 0,
+                    y: 0,
+                    w: (w as i32 - 175).max(220) as u32,
+                    h: bar_h as u32,
                 },
                 bg,
             );
             let px = (bar_h as f32 * 0.52).clamp(14.0, 18.0);
             draw_ttf(frame, w, h, 15, 0, bar_h, "PotMPV", px, 0x00dcdcdc, true);
-            if self.title.is_empty() {
-                draw_ttf(frame, w, h, 106, 0, bar_h, "PotMPV", px, 0x00dcdcdc, true);
+            let tx = 15 + measure_text("PotMPV", px) as i32 + 8;
+            let ty = bar_h / 2 - 2;
+            fill_polygon(
+                frame,
+                w,
+                h,
+                &[(0.0, 0.0), (9.0, 0.0), (4.5, 6.0)],
+                tx as f32,
+                ty as f32,
+                1.0,
+                0x00bc_bccc,
+            );
+            fill_rect(
+                frame,
+                w,
+                h,
+                Rect {
+                    x: tx + 20,
+                    y: 4,
+                    w: 1,
+                    h: (bar_h - 8) as u32,
+                },
+                0x000d_0d0d,
+            );
+            fill_rect(
+                frame,
+                w,
+                h,
+                Rect {
+                    x: w as i32 - 175,
+                    y: 0,
+                    w: 42,
+                    h: bar_h as u32,
+                },
+                bg,
+            );
+            fill_rect(
+                frame,
+                w,
+                h,
+                Rect {
+                    x: w as i32 - 175,
+                    y: 4,
+                    w: 1,
+                    h: (bar_h - 8) as u32,
+                },
+                0x000d_0d0d,
+            );
+            if !self.title.is_empty() {
+                let name = ellipsize(&self.title, px, 110.0);
+                draw_ttf(frame, w, h, tx + 32, 0, bar_h, &name, px, 0x00dcdcdc, false);
             }
         }
         for label in skin.labels() {
             let text = match label.cmd.as_str() {
                 "CMD_CURRENTTIME_MESSAGE" | "CMD_CURRENTTIME_MIN_MESSAGE" => {
-                    format_time(position_ms)
+                    if self.time_remaining && duration_ms > position_ms {
+                        format!(
+                            "-{} / {}",
+                            format_time(duration_ms - position_ms),
+                            format_time(duration_ms)
+                        )
+                    } else {
+                        format!(
+                            "{} / {}",
+                            format_time(position_ms),
+                            format_time(duration_ms)
+                        )
+                    }
                 }
-                "CMD_TOTALTIME_MESSAGE" | "CMD_TOTALTIME_MIN_MESSAGE" => format_time(duration_ms),
+                // Total + slash are part of the compact readout above.
+                "CMD_TOTALTIME_MESSAGE" | "CMD_TOTALTIME_MIN_MESSAGE" => String::new(),
                 // File name lives in the skin's own title label, clipped to it.
-                "CMD_TITLE_MESSAGE" => ellipsize(
-                    &self.title,
-                    (label.font_size as f32 * 1.35).max(15.0),
-                    label.rect.w as f32,
-                ),
+                // Title drawn in the rebrand strip above; skip skin label.
+                "CMD_TITLE_MESSAGE" => String::new(),
                 "CMD_VIDEO_CODEC_FOURCC_MESSAGE" => fourcc(&self.media_codec),
                 "CMD_DOWNLOAD_RATE_MESSAGE" => self.net_speed.clone(),
                 "CMD_AUDIO_CODEC_TYPE_MESSAGE" => fourcc(&self.media_audio),
@@ -473,12 +529,16 @@ impl Ui {
                 }
                 _ => label.text.clone().unwrap_or_default(),
             };
-            if text.is_empty() {
+            if text.is_empty() || text.trim() == "/" {
                 continue;
             }
             // Font-only boost: stock labels are ~11px; draw them at a
             // legible 15px+ inside the slim original bars.
-            let px = (label.font_size as f32 * 1.35).max(15.0);
+            let px = if label.cmd.contains("CURRENTTIME") {
+                14.0
+            } else {
+                (label.font_size as f32 * 1.35).max(15.0)
+            };
             let tw = measure_text(&text, px).ceil() as i32;
             // Codec boxes centre their label like the original.
             let hori = if label.cmd.contains("_MESSAGE")
@@ -504,7 +564,12 @@ impl Ui {
                 x
             };
             let (x, top, box_h) = (x, label.rect.y, label.rect.h as i32);
-            draw_ttf(frame, w, h, x, top, box_h, &text, px, label.color, false);
+            let color = if label.cmd.contains("CURRENTTIME") {
+                0x00e8_e8e8
+            } else {
+                label.color
+            };
+            draw_ttf(frame, w, h, x, top, box_h, &text, px, color, false);
         }
         if duration_ms == 0 && self.title.is_empty() {
             draw_center_logo(frame, w, h, skin.video_rect());
@@ -529,6 +594,22 @@ impl Ui {
         frame
     }
 
+    pub fn set_time_remaining(&mut self, v: bool) {
+        self.time_remaining = v;
+    }
+    /// Click on the time readout toggles elapsed/remaining (original).
+    pub fn time_hit(&self, x: f64, y: f64) -> bool {
+        let Some(skin) = self.skin.as_ref() else {
+            return false;
+        };
+        skin.labels().iter().any(|l| {
+            (l.cmd.contains("CURRENTTIME") || l.cmd.contains("TOTALTIME"))
+                && x >= (l.rect.x - 4) as f64
+                && x <= (l.rect.x + l.rect.w as i32 + 90) as f64
+                && y >= (l.rect.y - 4) as f64
+                && y <= (l.rect.y + l.rect.h as i32 + 4) as f64
+        })
+    }
     pub fn hit(&self, x: f64, y: f64) -> Option<SkinHit> {
         if let Some(skin) = self.skin.as_ref() {
             return skin.hit_test(x as i32, y as i32);
@@ -609,55 +690,78 @@ pub fn find_default_skin() -> Option<PathBuf> {
 /// yellow play triangle inside the P bowl — with "PotMPV" underneath,
 /// the video area. Same geometry as `assets/logo.svg`.
 fn draw_center_logo(frame: &mut [u32], w: usize, h: usize, video: Rect) {
-    if video.w < 220 || video.h < 220 {
+    if video.w < 260 || video.h < 160 {
         return;
     }
-    // Design box 512x512 (see assets/logo.svg), drawn 190px wide.
-    let size = 190.0f32;
-    let k = size / 512.0;
-    let cx = video.x + video.w as i32 / 2;
-    let cy = video.y + video.h as i32 / 2 - 30;
-    let x0 = cx as f32 - size / 2.0;
-    let y0 = cy as f32 - size / 2.0;
+    // Subtle grey mark + wordmark side by side, like the original's
+    // quiet empty-state proportions. Design box 240x380: P on top,
+    // M underneath sharing the stem, triangle inside the P bowl.
+    fill_rect(frame, w, h, video, 0x0020_2020);
+    let mark_h = 108.0f32;
+    let k = mark_h / 380.0;
+    let mark_w = 240.0 * k;
+    let px = 44.0f32;
+    let tw = measure_text("PotMPV", px) as f32;
+    let gap = 18.0f32;
+    let total = mark_w + gap + tw;
+    let cx = video.x as f32 + video.w as f32 / 2.0;
+    let cy = video.y as f32 + video.h as f32 / 2.0;
+    let x0 = cx - total / 2.0;
+    let y0 = cy - mark_h / 2.0;
+    const GREY: u32 = 0x003f_3f3f;
+    const TRI_C: u32 = 0x008a_6d1f;
     const M_POLY: [(f32, f32); 12] = [
-        (150.0, 442.0),
-        (150.0, 240.0),
-        (205.0, 240.0),
-        (256.0, 332.0),
-        (307.0, 240.0),
-        (362.0, 240.0),
-        (362.0, 442.0),
-        (307.0, 442.0),
-        (307.0, 322.0),
-        (256.0, 398.0),
-        (205.0, 322.0),
-        (205.0, 442.0),
+        (0.0, 380.0),
+        (0.0, 190.0),
+        (55.0, 190.0),
+        (120.0, 290.0),
+        (185.0, 190.0),
+        (240.0, 190.0),
+        (240.0, 380.0),
+        (185.0, 380.0),
+        (185.0, 270.0),
+        (120.0, 350.0),
+        (55.0, 270.0),
+        (55.0, 380.0),
     ];
-    const P_OUT: [(f32, f32); 4] = [(150.0, 70.0), (362.0, 70.0), (362.0, 270.0), (150.0, 270.0)];
-    const P_IN: [(f32, f32); 4] = [
-        (205.0, 125.0),
-        (307.0, 125.0),
-        (307.0, 215.0),
-        (205.0, 215.0),
+    const P_OUT: [(f32, f32); 10] = [
+        (0.0, 0.0),
+        (150.0, 0.0),
+        (195.0, 12.0),
+        (228.0, 42.0),
+        (240.0, 90.0),
+        (228.0, 138.0),
+        (195.0, 168.0),
+        (150.0, 180.0),
+        (0.0, 180.0),
+        (0.0, 0.0),
     ];
-    const TRI: [(f32, f32); 3] = [(222.0, 140.0), (222.0, 200.0), (284.0, 170.0)];
-    fill_polygon(frame, w, h, &M_POLY, x0, y0, k, 0x00ff_ffff);
-    fill_polygon(frame, w, h, &P_OUT, x0, y0, k, 0x00ff_ffff);
-    fill_polygon(frame, w, h, &P_IN, x0, y0, k, 0x0000_0000);
-    fill_polygon(frame, w, h, &TRI, x0, y0, k, 0x00f2_b632);
-    let px = 30.0f32;
-    let tw = measure_text("PotMPV", px) as i32;
+    const P_IN: [(f32, f32); 8] = [
+        (55.0, 50.0),
+        (140.0, 50.0),
+        (172.0, 64.0),
+        (188.0, 90.0),
+        (172.0, 116.0),
+        (140.0, 130.0),
+        (55.0, 130.0),
+        (55.0, 50.0),
+    ];
+    const TRI: [(f32, f32); 3] = [(76.0, 66.0), (76.0, 114.0), (132.0, 90.0)];
+    fill_polygon(frame, w, h, &M_POLY, x0, y0, k, GREY);
+    fill_polygon(frame, w, h, &P_OUT, x0, y0, k, GREY);
+    fill_polygon(frame, w, h, &P_IN, x0, y0, k, 0x0020_2020);
+    fill_polygon(frame, w, h, &TRI, x0, y0, k, TRI_C);
     draw_ttf(
         frame,
         w,
         h,
-        cx - tw / 2,
-        (y0 + size) as i32 + 6,
-        40,
+        (x0 + mark_w + gap) as i32,
+        (cy - px * 0.72) as i32,
+        (px * 1.5) as i32,
         "PotMPV",
         px,
-        0x00dcdcdc,
-        true,
+        GREY,
+        false,
     );
 }
 

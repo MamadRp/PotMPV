@@ -140,6 +140,8 @@ pub struct PlayerConfig {
     pub deinterlace: bool,
     /// Volume normalization (ffmpeg dynaudnorm via mpv `af`).
     pub audio_normalize: bool,
+    #[serde(default)]
+    pub time_remaining: bool,
 }
 
 impl Default for PlayerConfig {
@@ -166,6 +168,7 @@ impl Default for PlayerConfig {
             rotate: 0,
             deinterlace: false,
             audio_normalize: false,
+            time_remaining: false,
         }
     }
 }

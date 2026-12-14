@@ -36,7 +36,7 @@ use pot_subs::{extract_embedded, find_sidecars, Subtitles};
 use crate::menu::{Menu, MenuAction, MenuState};
 use crate::panels::PlaylistHit;
 use crate::probe_args::{parse_size, Args};
-use crate::ui::{self, draw_overlay, draw_ttf, measure_text, Overlay, Ui};
+use crate::ui::{self, draw_overlay, Overlay, Ui};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Repeat {
@@ -111,6 +111,7 @@ pub(crate) struct Controls {
     pub(crate) sub_shadow_offset: f32,
     pub(crate) sub_back_color: String,
     pub(crate) audio_normalize: bool,
+    pub(crate) time_remaining: bool,
 }
 
 impl Repeat {
@@ -245,6 +246,7 @@ pub fn run(a: &Args) -> Result<(), String> {
         sub_shadow_offset: cfg.subtitle.shadow_offset,
         sub_back_color: cfg.subtitle.back_color.clone(),
         audio_normalize: cfg.audio_normalize,
+        time_remaining: cfg.time_remaining,
     };
 
     let mut window = WindowSink::new("PotMPV", width, height, false)?;
@@ -254,6 +256,7 @@ pub fn run(a: &Args) -> Result<(), String> {
         width as u32,
         height as u32,
     );
+    ui.set_time_remaining(ctl.time_remaining);
     if opts.fullscreen {
         window.toggle_fullscreen();
     }
@@ -424,6 +427,7 @@ fn save_config(cfg: &mut pot_core::config::PlayerConfig, ctl: &Controls, path: &
     cfg.subtitle.shadow_offset = ctl.sub_shadow_offset;
     cfg.subtitle.back_color = ctl.sub_back_color.clone();
     cfg.audio_normalize = ctl.audio_normalize;
+    cfg.time_remaining = ctl.time_remaining;
     if let Err(e) = cfg.save(path) {
         eprintln!("pot: cannot save settings {}: {e}", path.display());
     }
@@ -682,27 +686,6 @@ fn run_idle(
             let (vw, vh) = ui.video_size(w as u32, h as u32);
             let black = vec![0u32; vw as usize * vh as usize];
             let mut frame = ui.compose(&black, &state, w as u32, h as u32);
-            let r = ui.video_rect(w as u32, h as u32);
-            let lines = [
-                "No media loaded",
-                "Press O, right-click for menu, or drop files here",
-            ];
-            for (i, text) in lines.iter().enumerate() {
-                let px = if i == 0 { 26.0 } else { 16.0 };
-                let tw = measure_text(text, px) as i32;
-                draw_ttf(
-                    &mut frame,
-                    w,
-                    h,
-                    r.x + (r.w as i32 - tw) / 2,
-                    r.y + (r.h as i32 - 84) / 2 + i as i32 * 48,
-                    44,
-                    text,
-                    px,
-                    0x008a8a94,
-                    false,
-                );
-            }
             ui.draw_skin_labels(&mut frame, w as u32, h as u32, 0, 0);
             ui.draw_playlist(&mut frame, w as u32, h as u32, false);
             menu.blit(&mut frame, w as u32, h as u32);
