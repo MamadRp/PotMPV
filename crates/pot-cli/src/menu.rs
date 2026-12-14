@@ -497,21 +497,8 @@ impl Menu {
             MenuAction::ShowSettings => with_back(build_settings(&self.state)),
             MenuAction::ShowOpen => with_back(vec![
                 entry_sc("Open File(s)...", MenuAction::OpenFile, false, "F3"),
-                entry("Open URL (stream)...".into(), MenuAction::OpenUrl, false),
+                entry("Open URL...".into(), MenuAction::OpenUrl, false),
                 entry("Downloads...".into(), MenuAction::ShowDownloads, false),
-                entry(
-                    if self.state.telegram_logged_in {
-                        "Telegram bot (series)...".into()
-                    } else {
-                        "Telegram bot (series)...".into()
-                    },
-                    if self.state.telegram_logged_in {
-                        MenuAction::TelegramLogout
-                    } else {
-                        MenuAction::TelegramLogin
-                    },
-                    false,
-                ),
                 entry("Recent Files  ›".into(), MenuAction::ShowRecent, false),
                 entry(
                     "Load subtitle file...".into(),

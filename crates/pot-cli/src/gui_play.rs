@@ -696,6 +696,9 @@ fn run_idle(
         if menu.is_open() && menu.tick() {
             dirty = true;
         }
+        if let Some(link) = crate::gui_mpv::take_pending_link() {
+            return vec![link];
+        }
         if ui.panel_open() {
             crate::gui_mpv::panel_tick(ui);
             dirty = true;
@@ -790,10 +793,10 @@ fn apply_idle_menu_action(
                 IdleAction::Open(files)
             }
         }
-        OpenUrl => match crate::gui_mpv::pick_url() {
-            Some(url) => IdleAction::Open(vec![url]),
-            None => IdleAction::None,
-        },
+        OpenUrl => {
+            ui.open_url_panel();
+            IdleAction::None
+        }
         ShowDownloads => {
             ui.open_downloads_panel();
             crate::gui_mpv::refresh_downloads_panel(ui);

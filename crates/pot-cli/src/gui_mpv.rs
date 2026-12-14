@@ -150,9 +150,11 @@ pub fn open_telegram_panel(ui: &mut Ui) {
     // paste the link it replies with, and it plays here.
     ui.open_telegram_panel(TelegramStage::ApiId, "");
 }
+pub fn take_pending_link() -> Option<String> {
+    pending_bot_link().lock().unwrap().take()
+}
 fn pending_bot_link() -> &'static std::sync::Mutex<Option<String>> {
-    static P: std::sync::OnceLock<std::sync::Mutex<Option<String>>> =
-        std::sync::OnceLock::new();
+    static P: std::sync::OnceLock<std::sync::Mutex<Option<String>>> = std::sync::OnceLock::new();
     P.get_or_init(|| std::sync::Mutex::new(None))
 }
 fn start_qr_login() {
@@ -288,6 +290,16 @@ pub fn panel_primary(ui: &mut Ui) -> Option<String> {
             }
         }
         PanelKind::Telegram => telegram_primary(ui),
+        PanelKind::OpenUrl => {
+            let url = crate::stream::normalize_url(ui.panel_input());
+            if crate::stream::is_url(&url) {
+                *pending_bot_link().lock().unwrap() = Some(url);
+                ui.close_panel();
+                None
+            } else {
+                Some("Paste a full link first".into())
+            }
+        }
         PanelKind::None => None,
     }
 }
@@ -305,6 +317,12 @@ pub fn handle_panel_hit(ui: &mut Ui, hit: PanelHit) -> Option<String> {
             None => Some("Clipboard is empty".into()),
         },
         PanelHit::Primary => panel_primary(ui),
+        PanelHit::OpenBot => {
+            let _ = std::process::Command::new("xdg-open")
+                .arg("https://t.me/PotMPVbot")
+                .spawn();
+            None
+        }
         PanelHit::OpenSite => {
             let _ = std::process::Command::new("xdg-open")
                 .arg("https://my.telegram.org/apps")
@@ -1115,7 +1133,17 @@ fn play_track(
             dirty = true;
         }
         if let Some(link) = pending_bot_link().lock().unwrap().take() {
-            action = Action::OpenFiles(vec![link]);
+            if crate::stream::is_telegram(&link) {
+                match telegram_stream(&link) {
+                    Ok(local) => action = Action::OpenFiles(vec![local]),
+                    Err(e) => {
+                        show(mpv, &e);
+                        action = Action::OpenFiles(vec![link]);
+                    }
+                }
+            } else {
+                action = Action::OpenFiles(vec![link]);
+            }
             break;
         }
         if ui.panel_open() {
@@ -1612,7 +1640,7 @@ fn play_track(
                                 ui.close_panel();
                                 sync_downloads(ui, &mut overlay.2);
                             }
-                            PanelHit::Paste | PanelHit::Primary | PanelHit::OpenSite => {
+                            PanelHit::Paste | PanelHit::Primary | PanelHit::OpenSite | PanelHit::OpenBot => {
                                 if let Some(msg) = handle_panel_hit(ui, ph) {
                                     show(mpv, &msg);
                                 }
@@ -2716,18 +2744,10 @@ fn apply_menu_action(
                 Action::OpenFiles(files)
             }
         }
-        OpenUrl => match pick_url() {
-            Some(url) => {
-                if crate::stream::is_telegram(&url) {
-                    match telegram_stream(&url) {
-                        Ok(local) => return Action::OpenFiles(vec![local]),
-                        Err(e) => show(mpv, &e),
-                    }
-                }
-                Action::OpenFiles(vec![url])
-            }
-            None => Action::None,
-        },
+        OpenUrl => {
+            ui.open_url_panel();
+            Action::None
+        }
         TelegramLogin => {
             open_telegram_panel(ui);
             Action::None

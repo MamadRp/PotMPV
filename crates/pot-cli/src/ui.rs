@@ -54,6 +54,7 @@ pub enum PanelKind {
     None,
     Downloads,
     Telegram,
+    OpenUrl,
 }
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TelegramStage {
@@ -70,6 +71,7 @@ pub enum PanelHit {
     Paste,
     Primary,
     OpenSite,
+    OpenBot,
     OpenFolder(usize),
     Consumed,
 }
@@ -709,6 +711,11 @@ impl Ui {
         self.panel = PanelKind::Downloads;
         self.downloads_open = true;
     }
+    pub fn open_url_panel(&mut self) {
+        self.panel = PanelKind::OpenUrl;
+        self.downloads_open = false;
+        self.panel_input.clear();
+    }
     pub fn open_telegram_panel(&mut self, stage: TelegramStage, message: &str) {
         self.panel = PanelKind::Telegram;
         self.downloads_open = false;
@@ -854,6 +861,7 @@ impl Ui {
         let pw = 680.min((w - 24).max(300));
         let ph = match self.panel {
             PanelKind::Telegram => 560,
+            PanelKind::OpenUrl => 520,
             _ => 440,
         }
         .min((h - 24).max(300));
@@ -1008,6 +1016,20 @@ impl Ui {
                     }
                 }
             }
+            PanelKind::OpenUrl => {
+                if ly >= 238 && ly < 282 && lx >= 16 && lx < pw - 16 {
+                    return Some(PanelHit::OpenBot);
+                }
+                let by = r.h as i32 - 64;
+                if ly >= by && ly < by + 44 {
+                    if lx >= pw - 292 && lx < pw - 164 {
+                        return Some(PanelHit::Paste);
+                    }
+                    if lx >= pw - 148 && lx < pw - 16 {
+                        return Some(PanelHit::Primary);
+                    }
+                }
+            }
             PanelKind::None => {}
         }
         Some(PanelHit::Consumed)
@@ -1035,6 +1057,7 @@ impl Ui {
         let title = match self.panel {
             PanelKind::Downloads => "Downloads",
             PanelKind::Telegram => "Telegram login",
+            PanelKind::OpenUrl => "Open URL",
             PanelKind::None => "",
         };
         draw_ttf(&mut f, w, h, 16, 4, 42, title, 19.0, 0x00ff_ffff, true);
@@ -1158,6 +1181,68 @@ impl Ui {
                     }
                     Self::btn(&mut f, w, h, pw - 128, y + 28, 112, "Open folder", false);
                 }
+            }
+            PanelKind::OpenUrl => {
+                let sections: [(&str, &str, &str); 3] = [
+                    (
+                        "YouTube",
+                        "Paste the YouTube link in the box below.",
+                        "It plays right here in the player.",
+                    ),
+                    (
+                        "Telegram series",
+                        "Tap @PotMPVbot below, forward the episode to it,",
+                        "then paste the link it replies with in the box below.",
+                    ),
+                    (
+                        "Any other stream",
+                        "Paste the stream link in the box below.",
+                        "HLS, direct video and bot links all work.",
+                    ),
+                ];
+                for (i, (head, l1, l2)) in sections.iter().enumerate() {
+                    let y = [58, 150, 292][i];
+                    draw_ttf(&mut f, w, h, 20, y, 34, head, 22.0, 0x00fa_e100, true);
+                    draw_ttf(&mut f, w, h, 20, y + 38, 30, l1, 18.0, 0x00ee_eeee, false);
+                    draw_ttf(&mut f, w, h, 20, y + 66, 30, l2, 18.0, 0x00bb_bbbb, false);
+                }
+                fill_rect(
+                    &mut f,
+                    w,
+                    h,
+                    Rect {
+                        x: 16,
+                        y: 238,
+                        w: (pw - 32) as u32,
+                        h: 44,
+                    },
+                    0x0022_3a4a,
+                );
+                draw_ttf(
+                    &mut f,
+                    w,
+                    h,
+                    28,
+                    238,
+                    44,
+                    "Open @PotMPVbot in Telegram  >",
+                    19.0,
+                    0x0066_ccff,
+                    true,
+                );
+                self.input_box(
+                    &mut f,
+                    w,
+                    h,
+                    16,
+                    r.h as i32 - 124,
+                    pw - 32,
+                    "Paste link here",
+                    false,
+                );
+                let by = r.h as i32 - 64;
+                Self::btn(&mut f, w, h, pw - 292, by, 128, "Paste", false);
+                Self::btn(&mut f, w, h, pw - 148, by, 132, "Play", true);
             }
             PanelKind::Telegram => {
                 let lines: Vec<&str> = match self.telegram_stage {
