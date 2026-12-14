@@ -16,6 +16,24 @@
 > PotMPV هنوز در حال توسعه است و کار زیادی دارد. انتظار
 > ایراد، فیچر خراب و کرش داشته باشید.
 
+## 🐛 Found a problem? Please tell us! / مشکلی پیدا کردی؟ حتماً بهمون بگو!
+
+> **Please report every problem and bug you find through
+> [GitHub Issues](https://github.com/MamadRp/PotMPV/issues)** — crashes,
+> broken features, rough edges, anything that feels wrong. And to the
+> experts and pros out there: we especially want to hear from you. 🙏
+> Point out our mistakes, tell us what we're doing wrong and what could
+> be done better — your criticism is exactly how PotMPV becomes great.
+> No issue is too small, and honest feedback is always welcome.
+>
+> **لطفاً هر مشکل و باگی پیدا کردید رو از طریق
+> [GitHub Issues](https://github.com/MamadRp/PotMPV/issues) بهمون بگید** —
+> کرش، فیچر خراب، لبه‌های ناصاف، هر چیزی که حس می‌کنید درست نیست.
+> و خفن‌ها و حرفه‌ای‌ها: مخصوصاً منتظر نظر شماییم. 🙏 ایرادهای ما رو
+> بگید، بگید کجا اشتباه می‌کنیم و چی رو می‌شه بهتر کرد — نقد شما
+> دقیقاً همون چیزیه که PotMPV رو عالی می‌کنه. هیچ ایرادی کوچیک نیست
+> و بازخورد صادقانه همیشه خوش‌آمده.
+
 A fast, polished Linux media player written in Rust, powered by the
 [mpv](https://mpv.io) engine (libmpv + FFmpeg). PotMPV is inspired by
 PotPlayer's interface and behaviour.
