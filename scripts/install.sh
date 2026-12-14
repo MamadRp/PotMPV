@@ -17,11 +17,25 @@ cargo build --release --workspace
 
 BIN_DIR="${HOME}/.local/bin"
 APP_DIR="${HOME}/.local/share/applications"
-ICON_DIR="${HOME}/.local/share/icons/hicolor/512x512/apps"
-mkdir -p "$BIN_DIR" "$APP_DIR" "$ICON_DIR"
-
+mkdir -p "$BIN_DIR" "$APP_DIR"
 install -m 755 target/release/pot "$BIN_DIR/pot"
-install -m 644 assets/logo.png "$ICON_DIR/potmpv.png"
+# PM logo at every hicolor size + scalable SVG, so launcher/taskbar
+# never fall back to a generic icon.
+python3 - <<'PY' || true
+from PIL import Image
+import os, shutil
+img = Image.open("assets/logo.png")
+for n in (16, 24, 32, 48, 64, 128, 256, 512):
+    d = os.path.expanduser(f"~/.local/share/icons/hicolor/{n}x{n}/apps")
+    os.makedirs(d, exist_ok=True)
+    img.resize((n, n), Image.LANCZOS).save(os.path.join(d, "potmpv.png"))
+d = os.path.expanduser("~/.local/share/icons/hicolor/scalable/apps")
+os.makedirs(d, exist_ok=True)
+shutil.copy("assets/logo.svg", os.path.join(d, "potmpv.svg"))
+PY
+mkdir -p "${HOME}/.local/share/icons/hicolor/512x512/apps"
+install -m 644 assets/logo.png "${HOME}/.local/share/icons/hicolor/512x512/apps/potmpv.png"
+gtk-update-icon-cache -f "${HOME}/.local/share/icons/hicolor" 2>/dev/null || true
 
 if [ -f assets/skins/Default.dsf ]; then
     mkdir -p "${HOME}/.config/pot"
@@ -42,6 +56,7 @@ Exec=${BIN_DIR}/pot play --gui %F
 Icon=potmpv
 Terminal=false
 Categories=AudioVideo;Video;Player;
+StartupWMClass=potmpv
 MimeType=video/mp4;video/x-matroska;video/webm;video/mpeg;audio/mpeg;audio/flac;audio/ogg;audio/x-wav;
 EOF
 

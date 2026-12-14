@@ -44,6 +44,17 @@ are original, and no third-party skin or icon assets are included.
   clean built-in chrome. The title bar always brands itself PotMPV.
 - **CLI included** — `pot play|info|probe|convert|record|whisper|db|codecs`.
 
+## Install (.deb, Debian/Ubuntu)
+
+Download `potmpv_0.1.0-beta_amd64.deb` from
+[GitHub Releases](https://github.com/MamadRp/PotMPV/releases), then:
+
+```bash
+sudo apt install ./potmpv_0.1.0-beta_amd64.deb
+```
+
+Or build the package yourself: `scripts/build-deb.sh`.
+
 ## Build
 
 System dependencies (Debian/Ubuntu names):

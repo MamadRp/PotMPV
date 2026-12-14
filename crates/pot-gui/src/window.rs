@@ -21,7 +21,7 @@ use winit::event::{
 };
 use winit::event_loop::{ControlFlow, EventLoopBuilder, EventLoopProxy};
 use winit::platform::x11::EventLoopBuilderExtX11;
-use winit::window::{CursorIcon, Fullscreen, ResizeDirection, Window, WindowBuilder, WindowLevel};
+use winit::window::{CursorIcon, Fullscreen, Icon, ResizeDirection, Window, WindowBuilder, WindowLevel};
 
 use crate::bindings::Key;
 use crate::sink::{FrameSink, PresentedFrame};
@@ -440,6 +440,63 @@ impl FrameSink for WindowSink {
     }
 }
 
+
+/// PM monogram window icon, drawn procedurally (same geometry as
+/// assets/logo.svg) so the taskbar/titlebar never shows a generic icon.
+fn potmpv_icon() -> Option<Icon> {
+    const N: u32 = 64;
+    let mut rgba = vec![0u8; (N * N * 4) as usize];
+    let inside = |x: f32, y: f32, pts: &[(f32, f32)]| -> bool {
+        let mut c = false;
+        let mut j = pts.len() - 1;
+        for i in 0..pts.len() {
+            let (xi, yi) = pts[i];
+            let (xj, yj) = pts[j];
+            if (yi > y) != (yj > y) && x < (xj - xi) * (y - yi) / (yj - yi) + xi {
+                c = !c;
+            }
+            j = i;
+        }
+        c
+    };
+    // logo.svg viewBox 512: M polygon, P frame, yellow triangle.
+    let m = [(150.,442.),(150.,240.),(205.,240.),(256.,332.),(307.,240.),(362.,240.),(362.,442.),(307.,442.),(307.,322.),(256.,398.),(205.,322.),(205.,442.)];
+    let tri = [(222.,140.),(222.,200.),(284.,170.)];
+    for py in 0..N {
+        for px in 0..N {
+            // 2x2 supersample
+            let (mut r, mut g, mut b, mut a) = (0u32, 0u32, 0u32, 0u32);
+            for sy in 0..2 {
+                for sx in 0..2 {
+                    let x = (px as f32 + 0.25 + 0.5 * sx as f32) * 512.0 / N as f32;
+                    let y = (py as f32 + 0.25 + 0.5 * sy as f32) * 512.0 / N as f32;
+                    // rounded rect bg
+                    let (dx, dy) = ((x - 256.).abs() - 152., (y - 256.).abs() - 152.);
+                    let bg = dx.max(dy) < 96. && (dx < 0. || dy < 0. || dx * dx + dy * dy < 96. * 96.);
+                    let p_frame = (150. <= x && x <= 362. && 70. <= y && y <= 270.)
+                        && !(205. < x && x < 307. && 125. < y && y < 215.);
+                    let (cr, cg, cb, ca) = if inside(x, y, &tri) {
+                        (242, 182, 50, 255)
+                    } else if p_frame || inside(x, y, &m) {
+                        (255, 255, 255, 255)
+                    } else if bg {
+                        (17, 17, 19, 255)
+                    } else {
+                        (0, 0, 0, 0)
+                    };
+                    r += cr; g += cg; b += cb; a += ca;
+                }
+            }
+            let i = ((py * N + px) * 4) as usize;
+            rgba[i] = (r / 4) as u8;
+            rgba[i + 1] = (g / 4) as u8;
+            rgba[i + 2] = (b / 4) as u8;
+            rgba[i + 3] = (a / 4) as u8;
+        }
+    }
+    Icon::from_rgba(rgba, N, N).ok()
+}
+
 // ---------------------------------------------------------------------------
 // Window thread
 // ---------------------------------------------------------------------------
@@ -461,8 +518,15 @@ fn run_window_thread(
         *proxy = Some(event_loop.create_proxy());
     }
 
-    let window = match WindowBuilder::new()
+    let mut wb = WindowBuilder::new()
         .with_title(&title)
+        .with_window_icon(potmpv_icon());
+    #[cfg(target_os = "linux")]
+    {
+        use winit::platform::x11::WindowBuilderExtX11;
+        wb = wb.with_name("potmpv", "PotMPV");
+    }
+    let window = match wb
         .with_inner_size(LogicalSize::new(width as f64, height as f64))
         .with_min_inner_size(LogicalSize::new(480.0, 320.0))
         .with_resizable(true)
