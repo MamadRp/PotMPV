@@ -16,8 +16,7 @@
 
 A fast, polished Linux media player written in Rust, powered by the
 [mpv](https://mpv.io) engine (libmpv + FFmpeg). PotMPV is inspired by
-PotPlayer's interface and behaviour; the code, artwork and logo here
-are original, and no third-party skin or icon assets are included.
+PotPlayer's interface and behaviour.
 
 ## Features
 
@@ -51,9 +50,6 @@ are original, and no third-party skin or icon assets are included.
   optional volume normalization (dynaudnorm).
 - **Full context menu** — audio/subtitle tracks by name and language,
   chapters, speed, recent files, bookmarks, settings. No dead items.
-- **Optional `.dsf` skins** — PotMPV renders classic `.dsf` skin
-  packages if you supply your own (see below); otherwise it uses its
-  clean built-in chrome. The title bar always brands itself PotMPV.
 - **CLI included** — `pot play|info|probe|convert|record|whisper|db|codecs`.
 
 ## Build
@@ -77,24 +73,14 @@ cargo build --release --workspace
 
 ## Install
 
+Download the `.deb` package from
+[Releases](https://github.com/MamadRp/PotMPV/releases) and install it:
+
 ```bash
-./scripts/install.sh
+sudo apt install ./potmpv_0.1.0-beta_amd64.deb
 ```
 
-Installs `pot` to `~/.local/bin`, the PotMPV icon, and a desktop
-entry. No root needed.
-
-## Optional skin
-
-PotMPV ships no skin artwork. If you have a `.dsf` skin file of your
-own, put it at:
-
-```
-~/.config/pot/Default.dsf
-```
-
-(or point `$POT_SKIN` at any `.dsf` file, or pass `--skin <file>`).
-Without one, PotMPV uses its built-in chrome.
+Then launch **PotMPV** from your application menu.
 
 ## Roadmap
 
@@ -108,7 +94,7 @@ Without one, PotMPV uses its built-in chrome.
 A Cargo workspace of 9 crates: `pot-core` (state machine, playlist,
 config), `pot-media` (probing/decoding), `pot-audio`, `pot-encode`
 (ffmpeg transcoding), `pot-gui` (window/presentation), `pot-subs`
-(libass), `pot-skin` (`.dsf` reader/compositor), `pot-db` (recent
+(libass), `pot-skin` (interface compositor), `pot-db` (recent
 files, bookmarks, resume), and `pot-cli` (the `pot` binary).
 
 ## Licence
