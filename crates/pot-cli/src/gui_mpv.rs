@@ -1141,6 +1141,14 @@ fn play_track(
         if fullscreen != was_fullscreen {
             was_fullscreen = fullscreen;
             dirty = true;
+            // Fullscreen always letterboxes like VLC/PotPlayer: the whole
+            // frame fits the screen, never cropped by a persisted Crop
+            // (panscan) aspect. Restore the chosen aspect on exit.
+            if fullscreen {
+                apply_aspect(mpv, pot_core::config::AspectMode::Fit);
+            } else {
+                apply_aspect(mpv, if window.is_fullscreen() { pot_core::config::AspectMode::Fit } else { ctl.aspect });
+            }
             if !fullscreen {
                 window.set_cursor_visible(true);
                 cursor_hidden = false;
@@ -2372,7 +2380,7 @@ fn apply_command(
         Restore => window.restore(),
         FitScreen => {
             ctl.aspect = pot_core::config::AspectMode::Fit;
-            apply_aspect(mpv, ctl.aspect);
+            apply_aspect(mpv, if window.is_fullscreen() { pot_core::config::AspectMode::Fit } else { ctl.aspect });
             show(mpv, "Aspect: fit");
         }
         WindowSize { percent } => {
@@ -2461,7 +2469,7 @@ fn apply_command(
         }
         CycleAspect => {
             ctl.aspect = next_aspect(ctl.aspect);
-            apply_aspect(mpv, ctl.aspect);
+            apply_aspect(mpv, if window.is_fullscreen() { pot_core::config::AspectMode::Fit } else { ctl.aspect });
             show(mpv, &format!("Aspect: {}", aspect_name(ctl.aspect)));
         }
         CycleRotate => {
@@ -2949,7 +2957,7 @@ fn apply_menu_action(
         }
         CycleAspect => {
             ctl.aspect = next_aspect(ctl.aspect);
-            apply_aspect(mpv, ctl.aspect);
+            apply_aspect(mpv, if window.is_fullscreen() { pot_core::config::AspectMode::Fit } else { ctl.aspect });
             show(mpv, &format!("Aspect: {}", aspect_name(ctl.aspect)));
             Action::None
         }

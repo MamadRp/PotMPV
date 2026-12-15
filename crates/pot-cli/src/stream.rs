@@ -817,7 +817,7 @@ impl CacheStream {
         use std::sync::atomic::Ordering;
         self.inner.save_requested.store(true, Ordering::Relaxed);
         let dir = save_dir();
-        let stem = save_stem(title);
+        let stem = save_stem(title).trim_end_matches(".mkv").to_string();
         let state: SharedDownload = std::sync::Arc::new(std::sync::Mutex::new(DownloadState {
             url: self.snapshot().url,
             title: stem.clone(),
@@ -1017,7 +1017,7 @@ fn cache_worker(stream: &CacheStream, url: &str, quality: &str) {
     let dir = cache_dir();
     let _ = std::fs::create_dir_all(&dir);
     prune_cache_dir(&dir);
-    let stem = save_stem(&resolved.title);
+    let stem = save_stem(&resolved.title).trim_end_matches(".mkv").to_string();
     let mut final_path = dir.join(format!("{stem}.mkv"));
     let mut n = 2;
     while final_path.exists() || final_path.with_extension("mkv.part").exists() {
