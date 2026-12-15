@@ -808,6 +808,8 @@ pub struct SkinRenderer {
     play_rect: Option<Rect>,
     play_image: Option<(String, Rect)>,
     pause_image: Option<(String, Rect)>,
+    stop_rect: Option<Rect>,
+    fullscreen_rect: Option<Rect>,
     hover: Option<(i32, i32)>,
     /// Commands hidden at runtime (codec boxes with no real data).
     hidden_cmds: HashSet<String>,
@@ -858,6 +860,8 @@ impl SkinRenderer {
             play_rect: None,
             play_image: None,
             pause_image: None,
+            stop_rect: None,
+            fullscreen_rect: None,
             hover: None,
             hidden_cmds: HashSet::new(),
             scale: 1.0,
@@ -999,6 +1003,8 @@ impl SkinRenderer {
         self.labels.clear();
         self.play_rect = None;
         self.play_image = None;
+        self.stop_rect = None;
+        self.fullscreen_rect = None;
         self.pause_image = self.layout.pause_button.clone();
         self.video = Rect {
             x: 0,
@@ -1425,6 +1431,20 @@ impl SkinRenderer {
                     }
                 }
             }
+        } else if widget.cmd.as_deref() == Some("CMD_FULL_WINDOW") {
+            draw_fullscreen_glyph(
+                canvas,
+                self.width as usize,
+                self.height as usize,
+                rect,
+                0x00e6e6e6,
+            );
+        } else if matches!(
+            widget.cmd.as_deref(),
+            Some("CMD_MEDIA_PLAY" | "CMD_MEDIA_CLOSE")
+        ) {
+            // Transport glyphs are drawn in render_with_state (play/pause
+            // depends on state, and all three need a hover colour).
         } else if let Some(name) = &widget.image {
             if let Some(img) = self.image(name) {
                 draw_image_rect(
@@ -1451,15 +1471,28 @@ impl SkinRenderer {
                 self.hits.push(HitRegion {
                     rect,
                     action: HitAction::Command(cmd.clone()),
-                    sprite: widget
-                        .image
-                        .clone()
-                        .map(|image| (image, widget.src, paint_rect)),
+                    sprite: if matches!(
+                        cmd.as_str(),
+                        "CMD_MEDIA_PLAY" | "CMD_MEDIA_CLOSE" | "CMD_FULL_WINDOW"
+                    ) {
+                        None
+                    } else {
+                        widget
+                            .image
+                            .clone()
+                            .map(|image| (image, widget.src, paint_rect))
+                    },
                 });
             }
             if cmd == "CMD_MEDIA_PLAY" {
                 self.play_rect = Some(rect);
                 self.play_image = widget.image.clone().map(|image| (image, widget.src));
+            }
+            if cmd == "CMD_MEDIA_CLOSE" {
+                self.stop_rect = Some(rect);
+            }
+            if cmd == "CMD_FULL_WINDOW" {
+                self.fullscreen_rect = Some(rect);
             }
         }
         if let Some(slider) = &widget.slider {
@@ -1545,21 +1578,21 @@ impl SkinRenderer {
                 frame[dst_start..dst_start + n].copy_from_slice(&px[src_start..src_start + n]);
             }
         }
-        // Dynamic play/pause sprite (the skin ships two buttons for one slot).
-        if state.playing {
-            if let (Some(rect), Some((name, src))) = (self.play_rect, self.pause_image.clone()) {
-                if let Some(img) = self.image(&name) {
-                    draw_image_rect(
-                        &mut frame,
-                        self.width as usize,
-                        self.height as usize,
-                        &img,
-                        src,
-                        rect,
-                        true,
-                    );
-                }
+        // Dynamic play/pause glyph (the skin ships two buttons for one slot).
+        let hot = |r: Rect, hover: Option<(i32, i32)>| hover.map_or(false, |(x, y)| r.contains(x, y));
+        if let Some(rect) = self.play_rect {
+            let color = if hot(rect, self.hover) { 0x00ffe100 } else { 0x00e6e6e6 };
+            let kind = if state.playing { "pause" } else { "play" };
+            draw_media_glyph(&mut frame, self.width as usize, self.height as usize, rect, kind, color);
+        }
+        if let Some(rect) = self.fullscreen_rect {
+            if hot(rect, self.hover) {
+                draw_fullscreen_glyph(&mut frame, self.width as usize, self.height as usize, rect, 0x00ffe100);
             }
+        }
+        if let Some(rect) = self.stop_rect {
+            let color = if hot(rect, self.hover) { 0x00ffe100 } else { 0x00e6e6e6 };
+            draw_media_glyph(&mut frame, self.width as usize, self.height as usize, rect, "stop", color);
         }
         // Slider progress fill + thumbs. The stock skin stores the filled and
         // empty rails as separate sprites; the filled one must be clipped to
@@ -1729,6 +1762,68 @@ impl SkinRenderer {
             image::ColorType::Rgba8,
         )
         .map_err(|e| format!("cannot write {}: {e}", path.display()))
+    }
+}
+
+/// Four outward corner brackets for the full-screen button. The skin's
+/// sprite for this button renders with hooked bottom corners, so the glyph
+/// is drawn directly (1px inset, 2px strokes, 4px arms).
+pub fn draw_fullscreen_glyph(canvas: &mut [u32], cw: usize, ch: usize, rect: Rect, color: u32) {
+    let (l, t) = (rect.x + 1, rect.y + 1);
+    let (r, b) = (rect.x + rect.w as i32 - 1, rect.y + rect.h as i32 - 1);
+    let bar = |x: i32, y: i32, w: i32, h: i32| Rect { x, y, w: w as u32, h: h as u32 };
+    for (hx, hy, vx, vy) in [
+        (l, t, l, t),
+        (r - 4, t, r - 2, t),
+        (l, b - 2, l, b - 4),
+        (r - 4, b - 2, r - 2, b - 4),
+    ] {
+        fill_rect(canvas, cw, ch, bar(hx, hy, 4, 2), color);
+        fill_rect(canvas, cw, ch, bar(vx, vy, 2, 4), color);
+    }
+}
+
+/// Transport icons drawn directly (play, pause, stop). The atlas sprites for
+/// these three render crooked, so they are built from solid shapes sized
+/// from the button rectangle (skin button is 41x40 at 100%).
+pub fn draw_media_glyph(
+    canvas: &mut [u32],
+    cw: usize,
+    ch: usize,
+    rect: Rect,
+    kind: &str,
+    color: u32,
+) {
+    let u = ((rect.h.min(rect.w) as f32 * 0.36).round() as i32).max(8);
+    let cx = rect.x + rect.w as i32 / 2;
+    let cy = rect.y + rect.h as i32 / 2;
+    let top = cy - u / 2;
+    let bar = |x: i32, y: i32, w: i32, h: i32| Rect {
+        x,
+        y,
+        w: w.max(0) as u32,
+        h: h.max(0) as u32,
+    };
+    match kind {
+        "play" => {
+            let w = u * 4 / 5 + 1;
+            let left = cx - w / 2 + 1;
+            for row in 0..u {
+                let t = (row as f32 + 0.5) / u as f32;
+                let span = ((1.0 - (2.0 * t - 1.0).abs()) * w as f32).round() as i32;
+                fill_rect(canvas, cw, ch, bar(left, top + row, span.max(1), 1), color);
+            }
+        }
+        "pause" => {
+            let b = (u / 3).max(3);
+            let x0 = cx - b - b / 2 - b % 2;
+            fill_rect(canvas, cw, ch, bar(x0, top, b, u), color);
+            fill_rect(canvas, cw, ch, bar(x0 + 2 * b, top, b, u), color);
+        }
+        _ => {
+            let s = u * 9 / 10;
+            fill_rect(canvas, cw, ch, bar(cx - s / 2, cy - s / 2, s, s), color);
+        }
     }
 }
 
@@ -2115,6 +2210,37 @@ mod tests {
             ..SkinState::default()
         };
         assert!(!r.render_with_state(None, &state).contains(&0x004f_a3ff));
+    }
+
+    #[test]
+    fn fullscreen_glyph_has_outward_corners() {
+        let (w, h) = (20usize, 20usize);
+        let mut c = vec![0u32; w * h];
+        draw_fullscreen_glyph(&mut c, w, h, Rect { x: 3, y: 3, w: 14, h: 13 }, 0xffffff);
+        let on = |x: usize, y: usize| c[y * w + x] != 0;
+        assert!(on(4, 14) && on(4, 12) && on(6, 14));
+        assert!(!on(6, 12), "bottom corners must not be hooked like top ones");
+        assert!(on(4, 4) && on(6, 4) && on(4, 6) && !on(6, 6));
+        assert!(!on(10, 9));
+    }
+
+    #[test]
+    fn media_glyphs_have_expected_shapes() {
+        let (w, h) = (60usize, 60usize);
+        let r = Rect { x: 10, y: 10, w: 41, h: 40 };
+        let px = |kind: &str| {
+            let mut c = vec![0u32; w * h];
+            draw_media_glyph(&mut c, w, h, r, kind, 0xffffff);
+            c
+        };
+        let (play, pause, stop) = (px("play"), px("pause"), px("stop"));
+        let on = |c: &Vec<u32>, x: usize, y: usize| c[y * w + x] != 0;
+        assert!(on(&stop, 30, 30) && on(&stop, 26, 26) && on(&stop, 34, 34));
+        assert!(!on(&stop, 12, 12));
+        assert!(on(&pause, 25, 30) && on(&pause, 35, 30) && !on(&pause, 30, 30));
+        let row = |y: usize| (0..w).filter(|x| on(&play, *x, y)).count();
+        assert!(row(30) > row(23) + 4 && row(30) > row(37) + 4);
+        assert!(row(30) > 8);
     }
 
     #[test]
