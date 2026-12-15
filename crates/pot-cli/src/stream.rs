@@ -188,6 +188,21 @@ pub fn valid_quality(quality: &str) -> bool {
         || (!q.is_empty() && q.len() <= 4 && q.chars().all(|c| c.is_ascii_digit()))
 }
 
+/// Human-readable stream failure. YouTube's bot check is an IP problem,
+/// not a player bug — say so plainly instead of mpv's raw log line.
+pub fn friendly_stream_error(raw: &str) -> String {
+    let lower = raw.to_ascii_lowercase();
+    if lower.contains("sign in to confirm") || lower.contains("not a bot")
+        || lower.contains("login_required") || lower.contains("po token")
+    {
+        return "YouTube blocked this IP (bot check). Change VPN/server and try again.".into();
+    }
+    if lower.contains("unrecognized file format") {
+        return "Could not open this stream (unrecognized format or blocked link).".into();
+    }
+    raw.trim().to_string()
+}
+
 /// Resolve a page URL to a direct stream URL. Returns the input unchanged
 /// when it is already direct, when yt-dlp is missing, or when extraction
 /// fails — ffmpeg then gets its own chance at the URL.
@@ -537,6 +552,14 @@ mod tests {
             normalize_url("  https://example.com/live.m3u8  "),
             "https://example.com/live.m3u8"
         );
+    }
+
+    #[test]
+    fn friendly_errors_name_the_bot_block() {
+        assert!(friendly_stream_error("ERROR: Sign in to confirm you're not a bot")
+            .contains("blocked this IP"));
+        assert!(friendly_stream_error("unrecognized file format").contains("Could not open"));
+        assert_eq!(friendly_stream_error("  network timeout "), "network timeout");
     }
 
     #[test]

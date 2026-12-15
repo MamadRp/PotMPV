@@ -386,6 +386,40 @@ impl Mpv {
         ranges
     }
 
+    /// Full demuxer cache state: seekable ranges, cache end (seconds)
+    /// and on-disk cache bytes. `file-cache-bytes` covers every
+    /// demuxer (separate YouTube audio+video), unlike `cache-speed`
+    /// which only reports the main demuxer and understates the rate.
+    pub fn cache_state(&mut self) -> (Vec<(f64, f64)>, Option<f64>, Option<i64>) {
+        let Ok(name) = Self::c_name("demuxer-cache-state") else {
+            return (Vec::new(), None, None);
+        };
+        let mut node = MpvNode {
+            u: MpvNodeUnion { int64: 0 },
+            format: 0,
+        };
+        let code = unsafe {
+            (self.api.get_property)(
+                self.ctx,
+                name.as_ptr(),
+                FORMAT_NODE,
+                &mut node as *mut _ as *mut c_void,
+            )
+        };
+        if code < 0 {
+            return (Vec::new(), None, None);
+        }
+        let out = unsafe {
+            (
+                parse_seekable_ranges(&node),
+                node_map_double(&node, "cache-end"),
+                node_map_i64(&node, "file-cache-bytes"),
+            )
+        };
+        unsafe { (self.api.free_node_contents)(&mut node) };
+        out
+    }
+
     pub fn get_string(&mut self, name: &str) -> Option<String> {
         let n = Self::c_name(name).ok()?;
         let ptr = unsafe { (self.api.get_property_string)(self.ctx, n.as_ptr()) };
@@ -398,6 +432,40 @@ impl Mpv {
         unsafe { (self.api.free)(ptr as *mut c_void) };
         Some(value)
     }
+}
+
+/// Read a numeric field from an mpv node map.
+///
+/// # Safety
+/// `node` must be a live mpv_node filled by mpv_get_property.
+unsafe fn node_map_double(node: &MpvNode, key: &str) -> Option<f64> {
+    if node.format != NODE_MAP {
+        return None;
+    }
+    let list = unsafe { node.u.list.as_ref()? };
+    if list.num <= 0 || list.values.is_null() || list.keys.is_null() {
+        return None;
+    }
+    for i in 0..list.num as isize {
+        let k = unsafe { *list.keys.offset(i) };
+        if !k.is_null() && unsafe { CStr::from_ptr(k) }.to_bytes() == key.as_bytes() {
+            let v = unsafe { list.values.offset(i).as_ref()? };
+            return if v.format == NODE_DOUBLE {
+                Some(unsafe { v.u.double_ })
+            } else if v.format == FORMAT_INT64 {
+                Some(unsafe { v.u.int64 } as f64)
+            } else {
+                None
+            };
+        }
+    }
+    None
+}
+
+/// # Safety
+/// `node` must be a live mpv_node filled by mpv_get_property.
+unsafe fn node_map_i64(node: &MpvNode, key: &str) -> Option<i64> {
+    unsafe { node_map_double(node, key) }.map(|v| v as i64)
 }
 
 /// Walk a `demuxer-cache-state` node: map -> "seekable-ranges" array of
@@ -455,8 +523,10 @@ unsafe fn parse_seekable_ranges(node: &MpvNode) -> Vec<(f64, f64)> {
         let start = unsafe { map_get(entry, "start") }.and_then(|n| unsafe { as_double(n) });
         let end = unsafe { map_get(entry, "end") }.and_then(|n| unsafe { as_double(n) });
         if let (Some(start), Some(end)) = (start, end) {
-            if end > start && start >= 0.0 {
-                out.push((start, end));
+            // YouTube/ytdl ranges start slightly negative (-0.0065);
+            // clamp instead of dropping, or the bar never fills.
+            if end > start.max(0.0) {
+                out.push((start.max(0.0), end));
             }
         }
     }

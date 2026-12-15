@@ -890,6 +890,10 @@ fn play_track(
     // so the 16 ms UI compose never pays for node parsing.
     let mut buffered: Vec<(f32, f32)> = if is_url { Vec::new() } else { vec![(0.0, 1.0)] };
     let mut last_buffered = Instant::now() - Duration::from_secs(2);
+    // Real download rate from on-disk cache growth (all demuxers),
+    // smoothed; mpv cache-speed only counts the main demuxer.
+    let mut cache_bytes_prev: Option<(Instant, i64)> = None;
+    let mut net_rate_smooth: f64 = 0.0;
     let mut last_dl_osd = Instant::now() - Duration::from_secs(2);
     // First-frame redraw nudge: shrink the video child by 2px briefly
     // after load so the VO reconfigures its swapchain and presents.
@@ -1038,7 +1042,8 @@ fn play_track(
                             // exiting like a crash. User can open
                             // another file/URL or quit normally.
                             eprintln!("pot: stream failed: {message}");
-                            show(mpv, &format!("Stream failed: {message}"));
+                            let friendly = crate::stream::friendly_stream_error(&message);
+                            show(mpv, &format!("Stream failed: {friendly}"));
                             failed_idle = true;
                             saw_start = false;
                             loaded = false;
@@ -1088,8 +1093,23 @@ fn play_track(
             last_buffered = Instant::now();
             if duration_ms > 0 {
                 let dur = duration_ms as f64 / 1000.0;
-                let mut ranges: Vec<(f32, f32)> = mpv
-                    .cache_ranges()
+                let (cache_ranges, cache_end, cache_bytes) = mpv.cache_state();
+                if let Some(bytes) = cache_bytes {
+                    let now = Instant::now();
+                    if let Some((t, prev)) = cache_bytes_prev {
+                        let dt = now.duration_since(t).as_secs_f64();
+                        if dt >= 0.2 && bytes >= prev {
+                            let rate = (bytes - prev) as f64 / dt;
+                            net_rate_smooth = if net_rate_smooth <= 0.0 {
+                                rate
+                            } else {
+                                net_rate_smooth * 0.6 + rate * 0.4
+                            };
+                        }
+                    }
+                    cache_bytes_prev = Some((now, bytes));
+                }
+                let mut ranges: Vec<(f32, f32)> = cache_ranges
                     .into_iter()
                     .map(|(s, e)| {
                         (
@@ -1099,6 +1119,12 @@ fn play_track(
                     })
                     .filter(|(s, e)| e > s)
                     .collect();
+                if let Some(end) = cache_end {
+                    let frac = (end / dur).clamp(0.0, 1.0) as f32;
+                    if frac > 0.0 {
+                        ranges.push((0.0, frac));
+                    }
+                }
                 for dl in downloads.iter() {
                     if let Ok(st) = dl.lock() {
                         if st.url == path {
@@ -1121,7 +1147,9 @@ fn play_track(
             last_net = Instant::now();
             let mut label = String::new();
             if is_url {
-                if let Some(speed) = mpv.get_i64("cache-speed") {
+                if net_rate_smooth > 1024.0 {
+                    label = crate::stream::format_rate(net_rate_smooth);
+                } else if let Some(speed) = mpv.get_i64("cache-speed") {
                     if speed > 0 {
                         label = crate::stream::format_rate(speed as f64);
                     }
