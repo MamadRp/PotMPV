@@ -708,6 +708,7 @@ struct CacheInner {
     state: SharedDownload,
     cancel: std::sync::atomic::AtomicBool,
     save_requested: std::sync::atomic::AtomicBool,
+    save_completed: std::sync::atomic::AtomicBool,
     child_pid: std::sync::Mutex<Option<u32>>,
 }
 
@@ -797,7 +798,9 @@ impl CacheStream {
                 let _ = Command::new("kill").arg(pid.to_string()).status();
             }
         }
-        if !self.inner.save_requested.load(Ordering::Relaxed) {
+        if !self.inner.save_requested.load(Ordering::Relaxed)
+            || self.inner.save_completed.load(Ordering::Relaxed)
+        {
             if let Some(file) = self.snapshot().cache_file {
                 // Give ffmpeg a beat to die so the unlink is clean.
                 std::thread::sleep(std::time::Duration::from_millis(60));
@@ -879,6 +882,10 @@ impl CacheStream {
                 Err(e) => out.error = Some(format!("save copy failed: {e}")),
             }
             drop(out);
+            cache
+                .inner
+                .save_completed
+                .store(true, std::sync::atomic::Ordering::Relaxed);
             // Playback already moved on: the cache file can go now.
             if cache.inner.cancel.load(Ordering::Relaxed) {
                 let _ = std::fs::remove_file(&src);
@@ -933,6 +940,7 @@ pub fn start_cache_stream(url: &str, quality: &str) -> CacheStream {
             state,
             cancel: std::sync::atomic::AtomicBool::new(false),
             save_requested: std::sync::atomic::AtomicBool::new(false),
+            save_completed: std::sync::atomic::AtomicBool::new(false),
             child_pid: std::sync::Mutex::new(None),
         }),
     };

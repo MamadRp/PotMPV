@@ -941,6 +941,10 @@ fn play_track(
     let mut position_ms = start_ms.unwrap_or(0);
     let mut meta_set = false;
     let mut was_fullscreen = window.is_fullscreen();
+    if was_fullscreen {
+        ctl.aspect = pot_core::config::AspectMode::Fit;
+        apply_aspect(mpv, pot_core::config::AspectMode::Fit);
+    }
     let mut cursor_hidden = false;
     let mut last_motion = Instant::now();
     let mut last_compose = Instant::now() - Duration::from_secs(1);
@@ -1145,6 +1149,7 @@ fn play_track(
             // frame fits the screen, never cropped by a persisted Crop
             // (panscan) aspect. Restore the chosen aspect on exit.
             if fullscreen {
+                ctl.aspect = pot_core::config::AspectMode::Fit;
                 apply_aspect(mpv, pot_core::config::AspectMode::Fit);
             } else {
                 apply_aspect(mpv, if window.is_fullscreen() { pot_core::config::AspectMode::Fit } else { ctl.aspect });
@@ -1181,6 +1186,10 @@ fn play_track(
                 MpvEvent::StartFile => saw_start = true,
                 MpvEvent::FileLoaded => {
                     loaded = true;
+                    if window.is_fullscreen() {
+                        ctl.aspect = pot_core::config::AspectMode::Fit;
+                        apply_aspect(mpv, pot_core::config::AspectMode::Fit);
+                    }
                     if first_track {
                         activate_until = Some(Instant::now() + Duration::from_millis(800));
                     }
@@ -1396,7 +1405,7 @@ fn play_track(
                 })
             });
             ui.set_save_visible(
-                is_url && (loaded || cache_stream.is_some()) && !failed_idle,
+                is_url && (loaded || cache_stream.is_some()) && !failed_idle && !fullscreen,
                 if active {
                     "Saving"
                 } else if saved {
@@ -1777,7 +1786,7 @@ fn play_track(
                         dirty = true;
                         continue;
                     }
-                    if ui.save_hit(ev.x, ev.y) && is_url {
+                    if ui.save_hit(ev.x, ev.y) && is_url && !window.is_fullscreen() {
                         let (src, ttl) = save_sources()
                             .lock()
                             .ok()
