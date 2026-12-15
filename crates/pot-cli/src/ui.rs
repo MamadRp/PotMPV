@@ -1661,20 +1661,23 @@ fn draw_title_cluster(frame: &mut [u32], w: usize, h: usize, skin: &pot_skin::Sk
                 poly(&[(16.7, 4.5), (19.5, 4.5), (19.5, 19.5), (16.7, 19.5)]);
             }
             2 => {
+                // Four corners in the same 4.5..19.5 box as the maximize
+                // square, arms 40% of the box, same 2.8 stroke.
                 for (fx, fy) in [(0.0f32, 0.0f32), (1.0, 0.0), (0.0, 1.0), (1.0, 1.0)] {
-                    let bx = 3.5 + fx * 10.5;
-                    let by = 3.5 + fy * 10.5;
+                    let bx = 4.5 + fx * 9.0;
+                    let by = 4.5 + fy * 9.0;
+                    let hy = by + fy * 3.2;
                     poly(&[
-                        (bx, by),
-                        (bx + 6.5, by),
-                        (bx + 6.5, by + 2.8),
-                        (bx, by + 2.8),
+                        (bx, hy),
+                        (bx + 6.0, hy),
+                        (bx + 6.0, hy + 2.8),
+                        (bx, hy + 2.8),
                     ]);
                     poly(&[
-                        (bx + fx * 3.7, by),
-                        (bx + fx * 3.7 + 2.8, by),
-                        (bx + fx * 3.7 + 2.8, by + 6.5),
-                        (bx + fx * 3.7, by + 6.5),
+                        (bx + fx * 3.2, by),
+                        (bx + fx * 3.2 + 2.8, by),
+                        (bx + fx * 3.2 + 2.8, by + 6.0),
+                        (bx + fx * 3.2, by + 6.0),
                     ]);
                 }
             }
