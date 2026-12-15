@@ -1769,17 +1769,24 @@ impl SkinRenderer {
 /// sprite for this button renders with hooked bottom corners, so the glyph
 /// is drawn directly (1px inset, 2px strokes, 4px arms).
 pub fn draw_fullscreen_glyph(canvas: &mut [u32], cw: usize, ch: usize, rect: Rect, color: u32) {
-    let (l, t) = (rect.x + 1, rect.y + 1);
-    let (r, b) = (rect.x + rect.w as i32 - 1, rect.y + rect.h as i32 - 1);
+    // Same unit size and centering as draw_media_glyph so the fullscreen
+    // icon matches the play/pause/stop set exactly.
+    let u = ((rect.h.min(rect.w) as f32 * 0.36).round() as i32).max(8);
+    let cx = rect.x + rect.w as i32 / 2;
+    let cy = rect.y + rect.h as i32 / 2;
+    let (l, t) = (cx - u / 2, cy - u / 2);
+    let (r, b) = (l + u, t + u);
+    let arm = (u * 2 / 5).max(3);
+    let th = (u / 7).max(2);
     let bar = |x: i32, y: i32, w: i32, h: i32| Rect { x, y, w: w as u32, h: h as u32 };
     for (hx, hy, vx, vy) in [
         (l, t, l, t),
-        (r - 4, t, r - 2, t),
-        (l, b - 2, l, b - 4),
-        (r - 4, b - 2, r - 2, b - 4),
+        (r - arm, t, r - th, t),
+        (l, b - th, l, b - arm),
+        (r - arm, b - th, r - th, b - arm),
     ] {
-        fill_rect(canvas, cw, ch, bar(hx, hy, 4, 2), color);
-        fill_rect(canvas, cw, ch, bar(vx, vy, 2, 4), color);
+        fill_rect(canvas, cw, ch, bar(hx, hy, arm, th), color);
+        fill_rect(canvas, cw, ch, bar(vx, vy, th, arm), color);
     }
 }
 
@@ -2218,9 +2225,10 @@ mod tests {
         let mut c = vec![0u32; w * h];
         draw_fullscreen_glyph(&mut c, w, h, Rect { x: 3, y: 3, w: 14, h: 13 }, 0xffffff);
         let on = |x: usize, y: usize| c[y * w + x] != 0;
-        assert!(on(4, 14) && on(4, 12) && on(6, 14));
-        assert!(!on(6, 12), "bottom corners must not be hooked like top ones");
-        assert!(on(4, 4) && on(6, 4) && on(4, 6) && !on(6, 6));
+        // Glyph is centered at media-icon size: box 6..14 x 5..13.
+        assert!(on(6, 12) && on(6, 10) && on(8, 12));
+        assert!(!on(8, 10), "bottom corners must not be hooked like top ones");
+        assert!(on(6, 5) && on(8, 5) && on(6, 7) && !on(8, 7));
         assert!(!on(10, 9));
     }
 
