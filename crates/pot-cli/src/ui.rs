@@ -44,34 +44,19 @@ pub struct Ui {
     downloads: Vec<DownloadView>,
     panel: PanelKind,
     panel_input: String,
-    telegram_stage: TelegramStage,
-    telegram_message: String,
-    telegram_qr: String,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PanelKind {
     None,
     Downloads,
-    Telegram,
     OpenUrl,
-}
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum TelegramStage {
-    ApiId,
-    ApiHash,
-    Qr,
-    Password,
-    Done,
-    Error,
 }
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum PanelHit {
     Close,
     Paste,
     Primary,
-    OpenSite,
-    OpenBot,
     OpenFolder(usize),
     Consumed,
 }
@@ -114,9 +99,6 @@ impl Ui {
             downloads: Vec::new(),
             panel: PanelKind::None,
             panel_input: String::new(),
-            telegram_stage: TelegramStage::ApiId,
-            telegram_message: String::new(),
-            telegram_qr: String::new(),
         };
         let found = skin_path.map(Path::to_path_buf).or_else(find_default_skin);
         if let Some(path) = found {
@@ -716,26 +698,6 @@ impl Ui {
         self.downloads_open = false;
         self.panel_input.clear();
     }
-    pub fn open_telegram_panel(&mut self, stage: TelegramStage, message: &str) {
-        self.panel = PanelKind::Telegram;
-        self.downloads_open = false;
-        self.telegram_stage = stage;
-        self.telegram_message = message.to_string();
-        self.panel_input.clear();
-    }
-    pub fn set_telegram_stage(&mut self, stage: TelegramStage, message: &str) {
-        if self.telegram_stage != stage {
-            self.panel_input.clear();
-        }
-        self.telegram_stage = stage;
-        self.telegram_message = message.to_string();
-    }
-    pub fn telegram_stage(&self) -> TelegramStage {
-        self.telegram_stage
-    }
-    pub fn set_telegram_qr(&mut self, url: &str) {
-        self.telegram_qr = url.to_string();
-    }
     pub fn panel_input(&self) -> &str {
         &self.panel_input
     }
@@ -860,7 +822,6 @@ impl Ui {
         let (w, h) = (self.skin_size.0 as i32, self.skin_size.1 as i32);
         let pw = 680.min((w - 24).max(300));
         let ph = match self.panel {
-            PanelKind::Telegram => 560,
             PanelKind::OpenUrl => 520,
             _ => 440,
         }
@@ -1002,24 +963,7 @@ impl Ui {
                     }
                 }
             }
-            PanelKind::Telegram => {
-                let by = r.h as i32 - 56;
-                if ly >= by && ly < by + 36 {
-                    if lx >= 16 && lx < 176 {
-                        return Some(PanelHit::OpenSite);
-                    }
-                    if lx >= pw - 252 && lx < pw - 140 {
-                        return Some(PanelHit::Paste);
-                    }
-                    if lx >= pw - 128 && lx < pw - 16 {
-                        return Some(PanelHit::Primary);
-                    }
-                }
-            }
             PanelKind::OpenUrl => {
-                if ly >= 238 && ly < 282 && lx >= 16 && lx < pw - 16 {
-                    return Some(PanelHit::OpenBot);
-                }
                 let by = r.h as i32 - 64;
                 if ly >= by && ly < by + 44 {
                     if lx >= pw - 292 && lx < pw - 164 {
@@ -1056,7 +1000,6 @@ impl Ui {
         );
         let title = match self.panel {
             PanelKind::Downloads => "Downloads",
-            PanelKind::Telegram => "Telegram login",
             PanelKind::OpenUrl => "Open URL",
             PanelKind::None => "",
         };
@@ -1071,7 +1014,7 @@ impl Ui {
                     16,
                     46,
                     24,
-                    "Paste a video / Telegram link — download only, no playback:",
+                    "Paste a video link — download only, no playback:",
                     14.0,
                     0x00bb_bbbb,
                     false,
@@ -1183,53 +1126,24 @@ impl Ui {
                 }
             }
             PanelKind::OpenUrl => {
-                let sections: [(&str, &str, &str); 3] = [
+                let sections: [(&str, &str, &str); 2] = [
                     (
                         "YouTube",
                         "Paste the YouTube link in the box below.",
                         "It plays right here in the player.",
                     ),
                     (
-                        "Telegram series",
-                        "Tap @PotMPVbot below, forward the episode to it,",
-                        "then paste the link it replies with in the box below.",
-                    ),
-                    (
                         "Any other stream",
                         "Paste the stream link in the box below.",
-                        "HLS, direct video and bot links all work.",
+                        "HLS and direct video links work.",
                     ),
                 ];
                 for (i, (head, l1, l2)) in sections.iter().enumerate() {
-                    let y = [58, 150, 292][i];
+                    let y = [58, 190][i];
                     draw_ttf(&mut f, w, h, 20, y, 34, head, 22.0, 0x00fa_e100, true);
                     draw_ttf(&mut f, w, h, 20, y + 38, 30, l1, 18.0, 0x00ee_eeee, false);
                     draw_ttf(&mut f, w, h, 20, y + 66, 30, l2, 18.0, 0x00bb_bbbb, false);
                 }
-                fill_rect(
-                    &mut f,
-                    w,
-                    h,
-                    Rect {
-                        x: 16,
-                        y: 238,
-                        w: (pw - 32) as u32,
-                        h: 44,
-                    },
-                    0x0022_3a4a,
-                );
-                draw_ttf(
-                    &mut f,
-                    w,
-                    h,
-                    28,
-                    238,
-                    44,
-                    "Open @PotMPVbot in Telegram  >",
-                    19.0,
-                    0x0066_ccff,
-                    true,
-                );
                 self.input_box(
                     &mut f,
                     w,
@@ -1243,134 +1157,6 @@ impl Ui {
                 let by = r.h as i32 - 64;
                 Self::btn(&mut f, w, h, pw - 292, by, 128, "Paste", false);
                 Self::btn(&mut f, w, h, pw - 148, by, 132, "Play", true);
-            }
-            PanelKind::Telegram => {
-                let lines: Vec<&str> = match self.telegram_stage {
-                    TelegramStage::ApiId => vec![
-                        "Forward the episode file to my Telegram bot",
-                        "(or send it a YouTube link). It replies with a link.",
-                        "Paste that link below and it plays here with",
-                        "buffering and seeking. No login, no setup —",
-                        "the bot only sees what you forward to it.",
-                    ],
-                    TelegramStage::ApiHash => vec![
-                        "Now paste your api_hash.",
-                        "Stored only on this computer (owner-only file).",
-                    ],
-                    TelegramStage::Qr => vec![
-                        "Scan with Telegram on your phone:",
-                        "Settings → Devices → Link Desktop Device.",
-                        "Your session stays ONLY on this computer.",
-                        "PotMPV only reads the message you paste a link to;",
-                        "it never sends messages or reads your chats.",
-                    ],
-                    TelegramStage::Password => vec![
-                        "Your account has a two-step password.",
-                        "Enter it to finish login. It is sent only to Telegram.",
-                    ],
-                    TelegramStage::Done => {
-                        vec!["Logged in. Paste a t.me series link in Open URL to play it."]
-                    }
-                    TelegramStage::Error => vec!["Login failed. You can try again."],
-                };
-                for (i, l) in lines.iter().enumerate() {
-                    draw_ttf(
-                        &mut f,
-                        w,
-                        h,
-                        16,
-                        52 + i as i32 * 24,
-                        24,
-                        l,
-                        14.0,
-                        0x00bb_bbbb,
-                        false,
-                    );
-                }
-                if self.telegram_stage == TelegramStage::Qr && !self.telegram_qr.is_empty() {
-                    if let Ok(code) = qrcode::QrCode::new(self.telegram_qr.as_bytes()) {
-                        let colors = code.to_colors();
-                        let n = code.width();
-                        let cell = (240 / n.max(1)).max(2);
-                        let size = cell * n;
-                        let ox = (pw - size as i32) / 2;
-                        let oy = 190;
-                        fill_rect(
-                            &mut f,
-                            w,
-                            h,
-                            Rect {
-                                x: ox - 10,
-                                y: oy - 10,
-                                w: (size + 20) as u32,
-                                h: (size + 20) as u32,
-                            },
-                            0x00ff_ffff,
-                        );
-                        for yy in 0..n {
-                            for xx in 0..n {
-                                if colors[yy * n + xx] == qrcode::Color::Dark {
-                                    fill_rect(
-                                        &mut f,
-                                        w,
-                                        h,
-                                        Rect {
-                                            x: ox + (xx * cell) as i32,
-                                            y: oy + (yy * cell) as i32,
-                                            w: cell as u32,
-                                            h: cell as u32,
-                                        },
-                                        0x0000_0000,
-                                    );
-                                }
-                            }
-                        }
-                    }
-                }
-                if !self.telegram_message.is_empty() {
-                    draw_ttf(
-                        &mut f,
-                        w,
-                        h,
-                        16,
-                        r.h as i32 - 150,
-                        24,
-                        &ellipsize(&self.telegram_message, 14.0, (pw - 32) as f32),
-                        14.0,
-                        0x00fa_e100,
-                        false,
-                    );
-                }
-                if matches!(
-                    self.telegram_stage,
-                    TelegramStage::ApiId | TelegramStage::ApiHash | TelegramStage::Password
-                ) {
-                    let ph = match self.telegram_stage {
-                        TelegramStage::ApiId => "bot link (https://.../s/CODE)",
-                        TelegramStage::ApiHash => "api_hash",
-                        _ => "two-step password",
-                    };
-                    self.input_box(
-                        &mut f,
-                        w,
-                        h,
-                        16,
-                        r.h as i32 - 112,
-                        pw - 32,
-                        ph,
-                        self.telegram_stage != TelegramStage::ApiId,
-                    );
-                }
-                let by = r.h as i32 - 56;
-                Self::btn(&mut f, w, h, 16, by, 160, "my.telegram.org", false);
-                Self::btn(&mut f, w, h, pw - 252, by, 112, "Paste", false);
-                let label = match self.telegram_stage {
-                    TelegramStage::Qr => "Waiting…",
-                    TelegramStage::Done => "Close",
-                    TelegramStage::Error => "Try again",
-                    _ => "Continue",
-                };
-                Self::btn(&mut f, w, h, pw - 128, by, 112, label, true);
             }
             PanelKind::None => {}
         }
@@ -2382,23 +2168,15 @@ pub fn mouse_command(
 mod panel_tests {
     use super::*;
     #[test]
-    fn downloads_and_telegram_panels_render_and_hit() {
+    fn downloads_panel_renders_and_hits() {
         let mut ui = Ui::new(None, None, 1280, 720);
         ui.open_downloads_panel();
-        ui.panel_input_set("https://t.me/example/1");
+        ui.panel_input_set("https://example.com/video.mp4");
         let (pixels, rect) = ui.panel_pixels().expect("downloads panel");
         assert_eq!(pixels.len(), (rect.w * rect.h) as usize);
         assert_eq!(
             ui.panel_hit((rect.x + rect.w as i32 - 70) as f64, (rect.y + 120) as f64),
             Some(PanelHit::Primary)
-        );
-        ui.open_telegram_panel(TelegramStage::Qr, "");
-        ui.set_telegram_qr("tg://login?token=test");
-        let (pixels, rect) = ui.panel_pixels().expect("telegram panel");
-        assert!(pixels.iter().any(|&px| px == 0x00ff_ffff));
-        assert_eq!(
-            ui.panel_hit((rect.x + 20) as f64, (rect.y + 20) as f64),
-            Some(PanelHit::Consumed)
         );
     }
 }

@@ -802,16 +802,6 @@ fn apply_idle_menu_action(
             crate::gui_mpv::refresh_downloads_panel(ui);
             IdleAction::None
         }
-        TelegramLogin => {
-            crate::gui_mpv::open_telegram_panel(ui);
-            IdleAction::None
-        }
-        TelegramLogout => {
-            if let Some(cfg) = crate::telegram::load_api_config() {
-                let _ = crate::telegram::logout(&cfg);
-            }
-            IdleAction::None
-        }
         Recent(i) => match recent_paths.get(i) {
             Some(file) if crate::stream::is_url(file) || std::path::Path::new(file).is_file() => {
                 IdleAction::Open(vec![file.clone()])

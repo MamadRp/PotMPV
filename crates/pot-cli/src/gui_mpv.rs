@@ -23,17 +23,15 @@ use crate::gui_play::{Controls, Options, Repeat};
 use crate::menu::{Menu, MenuAction, MenuChoice, MenuState};
 use crate::mpv::{Mpv, MpvEvent};
 use crate::panels::PlaylistHit;
-use crate::ui::{
-    self, draw_overlay, DownloadView, Overlay, PanelHit, PanelKind, TelegramStage, Ui,
-};
+use crate::ui::{self, draw_overlay, DownloadView, Overlay, PanelHit, PanelKind, Ui};
 
 /// X11 id of the player window; external dialogs attach to it so the
 /// window manager keeps them in front instead of opening behind the
 /// player (which made menu clicks look like they did nothing).
 static DIALOG_PARENT: AtomicU64 = AtomicU64::new(0);
 
-/// Local Telegram range URL -> (original t.me link, exact file title),
-/// so the Save button downloads the real source under its real name.
+/// Stream URL -> (original link, exact file title), so the Save button
+/// downloads the real source under its real name.
 fn save_sources() -> &'static std::sync::Mutex<std::collections::HashMap<String, (String, String)>>
 {
     static MAP: std::sync::OnceLock<
@@ -99,181 +97,20 @@ pub fn start_panel_download(url: &str) -> Result<String, String> {
         return Err("Paste a link first".into());
     }
     let dir = crate::stream::save_dir();
-    if crate::stream::is_telegram(&url) && crate::telegram::has_session() {
-        if let Some(cfg) = crate::telegram::load_api_config() {
-            let state = std::sync::Arc::new(std::sync::Mutex::new(crate::stream::DownloadState {
-                url: url.clone(),
-                dir: dir.display().to_string(),
-                ..Default::default()
-            }));
-            add_global_download(state.clone());
-            std::thread::spawn(
-                move || match crate::telegram::download(&cfg, &url, &dir, &state) {
-                    Ok(path) => {
-                        if let Ok(mut st) = state.lock() {
-                            st.percent = Some(100.0);
-                            st.file = Some(path.display().to_string());
-                            st.finished = true;
-                        }
-                    }
-                    Err(e) => {
-                        if let Ok(mut st) = state.lock() {
-                            st.error = Some(e);
-                            st.finished = true;
-                        }
-                    }
-                },
-            );
-            return Ok("Downloading from Telegram…".into());
-        }
-    }
     add_global_download(crate::stream::start_download(&url, &dir));
     Ok(format!("Downloading to {}", dir.display()))
 }
 
-#[derive(Default)]
-struct TelegramPanelState {
-    api_id: Option<i32>,
-    qr: String,
-    message: String,
-    stage: Option<TelegramStage>,
-    password_tx: Option<std::sync::mpsc::Sender<String>>,
-    running: bool,
-}
-fn telegram_panel_state() -> &'static std::sync::Mutex<TelegramPanelState> {
-    static ST: std::sync::OnceLock<std::sync::Mutex<TelegramPanelState>> =
-        std::sync::OnceLock::new();
-    ST.get_or_init(|| std::sync::Mutex::new(TelegramPanelState::default()))
-}
-pub fn open_telegram_panel(ui: &mut Ui) {
-    // Bot flow: no login, no api_id. Forward the episode to the bot,
-    // paste the link it replies with, and it plays here.
-    ui.open_telegram_panel(TelegramStage::ApiId, "");
-}
 pub fn take_pending_link() -> Option<String> {
-    pending_bot_link().lock().unwrap().take()
+    pending_link().lock().unwrap().take()
 }
-fn pending_bot_link() -> &'static std::sync::Mutex<Option<String>> {
+fn pending_link() -> &'static std::sync::Mutex<Option<String>> {
     static P: std::sync::OnceLock<std::sync::Mutex<Option<String>>> = std::sync::OnceLock::new();
     P.get_or_init(|| std::sync::Mutex::new(None))
-}
-fn start_qr_login() {
-    let Some(cfg) = crate::telegram::load_api_config() else {
-        return;
-    };
-    {
-        let mut st = telegram_panel_state().lock().unwrap();
-        if st.running {
-            return;
-        }
-        st.running = true;
-        st.stage = Some(TelegramStage::Qr);
-        st.message = "Waiting for QR…".into();
-        st.qr.clear();
-    }
-    crate::telegram::qr_login(cfg, move |event| match event {
-        crate::telegram::LoginEvent::Qr(url) => {
-            let mut st = telegram_panel_state().lock().unwrap();
-            st.qr = url;
-            st.stage = Some(TelegramStage::Qr);
-            st.message = "Scan the QR code".into();
-            Some(String::new())
-        }
-        crate::telegram::LoginEvent::PasswordNeeded(hint) => {
-            let (tx, rx) = std::sync::mpsc::channel::<String>();
-            {
-                let mut st = telegram_panel_state().lock().unwrap();
-                st.stage = Some(TelegramStage::Password);
-                st.message = hint.map(|h| format!("Hint: {h}")).unwrap_or_default();
-                st.password_tx = Some(tx);
-            }
-            rx.recv().ok()
-        }
-        crate::telegram::LoginEvent::Done(name) => {
-            let mut st = telegram_panel_state().lock().unwrap();
-            st.running = false;
-            st.stage = Some(TelegramStage::Done);
-            st.message = format!("Logged in as {name}");
-            None
-        }
-        crate::telegram::LoginEvent::Failed(e) => {
-            let mut st = telegram_panel_state().lock().unwrap();
-            st.running = false;
-            st.stage = Some(TelegramStage::Error);
-            st.message = e;
-            None
-        }
-    });
 }
 pub fn panel_tick(ui: &mut Ui) {
     if ui.panel_kind() == PanelKind::Downloads {
         refresh_downloads_panel(ui);
-    }
-    if ui.panel_kind() == PanelKind::Telegram {
-        if let Ok(st) = telegram_panel_state().lock() {
-            if let Some(stage) = st.stage {
-                if ui.telegram_stage() != stage {
-                    ui.set_telegram_stage(stage, &st.message);
-                }
-                ui.set_telegram_qr(&st.qr);
-            }
-        }
-    }
-}
-fn telegram_primary(ui: &mut Ui) -> Option<String> {
-    match ui.telegram_stage() {
-        TelegramStage::ApiId => {
-            let link = ui.panel_input().trim().to_string();
-            if link.starts_with("http://") || link.starts_with("https://") {
-                *pending_bot_link().lock().unwrap() = Some(link);
-                ui.close_panel();
-                None
-            } else {
-                Some("Paste the full link the bot gave you".into())
-            }
-        }
-        TelegramStage::ApiHash => {
-            let hash = ui.panel_input().trim().to_string();
-            let id = telegram_panel_state().lock().unwrap().api_id;
-            match id {
-                Some(api_id) if !hash.is_empty() => {
-                    let cfg = crate::telegram::ApiConfig {
-                        api_id,
-                        api_hash: hash,
-                    };
-                    match crate::telegram::save_api_config(&cfg) {
-                        Ok(()) => {
-                            ui.set_telegram_stage(TelegramStage::Qr, "Starting QR login…");
-                            start_qr_login();
-                            None
-                        }
-                        Err(e) => Some(e),
-                    }
-                }
-                _ => Some("Paste api_hash first".into()),
-            }
-        }
-        TelegramStage::Password => {
-            let pw = ui.panel_input().to_string();
-            let tx = telegram_panel_state().lock().unwrap().password_tx.take();
-            if let Some(tx) = tx {
-                let _ = tx.send(pw);
-                ui.set_telegram_stage(TelegramStage::Qr, "Checking password…");
-                None
-            } else {
-                Some("Password prompt expired".into())
-            }
-        }
-        TelegramStage::Done => {
-            ui.close_panel();
-            None
-        }
-        TelegramStage::Error => {
-            ui.set_telegram_stage(TelegramStage::Qr, "Starting QR login…");
-            start_qr_login();
-            None
-        }
-        TelegramStage::Qr => None,
     }
 }
 pub fn panel_primary(ui: &mut Ui) -> Option<String> {
@@ -289,11 +126,10 @@ pub fn panel_primary(ui: &mut Ui) -> Option<String> {
                 Err(e) => Some(e),
             }
         }
-        PanelKind::Telegram => telegram_primary(ui),
         PanelKind::OpenUrl => {
             let url = crate::stream::normalize_url(ui.panel_input());
             if crate::stream::is_url(&url) {
-                *pending_bot_link().lock().unwrap() = Some(url);
+                *pending_link().lock().unwrap() = Some(url);
                 ui.close_panel();
                 None
             } else {
@@ -317,18 +153,6 @@ pub fn handle_panel_hit(ui: &mut Ui, hit: PanelHit) -> Option<String> {
             None => Some("Clipboard is empty".into()),
         },
         PanelHit::Primary => panel_primary(ui),
-        PanelHit::OpenBot => {
-            let _ = std::process::Command::new("xdg-open")
-                .arg("https://t.me/PotMPVbot")
-                .spawn();
-            None
-        }
-        PanelHit::OpenSite => {
-            let _ = std::process::Command::new("xdg-open")
-                .arg("https://my.telegram.org/apps")
-                .spawn();
-            None
-        }
         PanelHit::OpenFolder(i) => {
             let dir = global_downloads()
                 .lock()
@@ -411,37 +235,6 @@ fn start_save(
         return false;
     }
     let dir = crate::stream::save_dir();
-    if crate::stream::is_telegram(source) && crate::telegram::has_session() {
-        if let Some(cfg) = crate::telegram::load_api_config() {
-            let state = std::sync::Arc::new(std::sync::Mutex::new(crate::stream::DownloadState {
-                url: source.to_string(),
-                title: title.to_string(),
-                dir: dir.display().to_string(),
-                ..Default::default()
-            }));
-            downloads.push(state.clone());
-            add_global_download(state.clone());
-            let source = source.to_string();
-            std::thread::spawn(move || {
-                match crate::telegram::download(&cfg, &source, &dir, &state) {
-                    Ok(path) => {
-                        if let Ok(mut st) = state.lock() {
-                            st.percent = Some(100.0);
-                            st.file = Some(path.display().to_string());
-                            st.finished = true;
-                        }
-                    }
-                    Err(e) => {
-                        if let Ok(mut st) = state.lock() {
-                            st.error = Some(e);
-                            st.finished = true;
-                        }
-                    }
-                }
-            });
-            return true;
-        }
-    }
     let dl = crate::stream::start_download_named(source, &dir, Some(title));
     downloads.push(dl.clone());
     add_global_download(dl);
@@ -723,6 +516,15 @@ fn configure(mpv: &mut Mpv, wid: u64, opts: &Options, ctl: &Controls) -> Result<
     // for instant backwards seeks, and pause the stream instead of starving
     // when the cache runs dry. Local files also benefit from the queue.
     set_opt(mpv, "cache", "yes");
+    // Whole-file buffering like PotPlayer: the demuxer cache spills to
+    // disk under ~/.cache/pot, so a stream can buffer from start to end
+    // and already-watched parts are kept instead of sliding away.
+    if let Some(home) = std::env::var_os("HOME") {
+        let dir = std::path::Path::new(&home).join(".cache").join("pot");
+        let _ = std::fs::create_dir_all(&dir);
+        set_opt(mpv, "cache-on-disk", "yes");
+        set_opt(mpv, "demuxer-cache-dir", &dir.display().to_string());
+    }
     apply_cache(mpv, ctl.cache_secs);
     set_opt(mpv, "demuxer-max-back-bytes", "64MiB");
     set_opt(mpv, "cache-pause", "yes");
@@ -1006,13 +808,15 @@ fn play_track(
     });
     // Drop stale events from the previous file so its EndFile cannot be
     // mistaken for this file failing.
-    // Generous network buffering for streams; local files keep the
-    // user cache setting. cache-pause-initial waits for a healthy
-    // buffer before first frame instead of stuttering at 0%.
+    // Whole-file buffering for streams (PotPlayer-style): read ahead to
+    // the end and keep everything already buffered, on disk. Local files
+    // keep the user cache setting. cache-pause-initial waits for a
+    // healthy buffer before first frame instead of stuttering at 0%.
     if is_url {
-        let _ = mpv.set_prop("cache-secs", "120");
-        let _ = mpv.set_prop("demuxer-readahead-secs", "120");
-        let _ = mpv.set_prop("demuxer-max-bytes", "512MiB");
+        let _ = mpv.set_prop("cache-secs", "3600000");
+        let _ = mpv.set_prop("demuxer-readahead-secs", "3600000");
+        let _ = mpv.set_prop("demuxer-max-bytes", "16GiB");
+        let _ = mpv.set_prop("demuxer-max-back-bytes", "16GiB");
         let _ = mpv.set_prop("cache-pause", "yes");
         let _ = mpv.set_prop("cache-pause-initial", "yes");
         let _ = mpv.set_prop("cache-pause-wait", "3");
@@ -1132,18 +936,8 @@ fn play_track(
         if ui.playlist_tick() {
             dirty = true;
         }
-        if let Some(link) = pending_bot_link().lock().unwrap().take() {
-            if crate::stream::is_telegram(&link) {
-                match telegram_stream(&link) {
-                    Ok(local) => action = Action::OpenFiles(vec![local]),
-                    Err(e) => {
-                        show(mpv, &e);
-                        action = Action::OpenFiles(vec![link]);
-                    }
-                }
-            } else {
-                action = Action::OpenFiles(vec![link]);
-            }
+        if let Some(link) = pending_link().lock().unwrap().take() {
+            action = Action::OpenFiles(vec![link]);
             break;
         }
         if ui.panel_open() {
@@ -1640,7 +1434,7 @@ fn play_track(
                                 ui.close_panel();
                                 sync_downloads(ui, &mut overlay.2);
                             }
-                            PanelHit::Paste | PanelHit::Primary | PanelHit::OpenSite | PanelHit::OpenBot => {
+                            PanelHit::Paste | PanelHit::Primary => {
                                 if let Some(msg) = handle_panel_hit(ui, ph) {
                                     show(mpv, &msg);
                                 }
@@ -2655,7 +2449,6 @@ fn menu_state(
         sub_shadow_offset: ctl.sub_shadow_offset,
         sub_back_color: ctl.sub_back_color.clone(),
         audio_normalize: ctl.audio_normalize,
-        telegram_logged_in: crate::telegram::has_session(),
         audio_tracks: track_choices(mpv, "audio"),
         sub_tracks: track_choices(mpv, "sub"),
         chapters: chapter_choices(mpv),
@@ -2746,20 +2539,6 @@ fn apply_menu_action(
         }
         OpenUrl => {
             ui.open_url_panel();
-            Action::None
-        }
-        TelegramLogin => {
-            open_telegram_panel(ui);
-            Action::None
-        }
-        TelegramLogout => {
-            match crate::telegram::load_api_config() {
-                Some(cfg) => match crate::telegram::logout(&cfg) {
-                    Ok(()) => show(mpv, "Telegram: logged out, session deleted"),
-                    Err(e) => show(mpv, &format!("Telegram logout: {e}")),
-                },
-                None => show(mpv, "Telegram: not configured"),
-            }
             Action::None
         }
         ShowDownloads => {
@@ -3149,7 +2928,7 @@ pub(crate) fn pick_url() -> Option<String> {
         .args([
             "--entry",
             "--title=Open URL",
-            "--text=Paste a stream, YouTube or Telegram (t.me) link:",
+            "--text=Paste a stream or YouTube link:",
             "--width=520",
         ])
         .output()
@@ -3344,23 +3123,3 @@ pub(crate) fn resize_edge(x: f64, y: f64, width: usize, height: usize) -> Option
     }
 }
 
-/// If a Telegram session exists, resolve the link through the account
-/// (series documents, private channels) to a local range-stream URL.
-/// Without a session this errors and the caller falls back to the
-/// public no-login path.
-fn telegram_stream(url: &str) -> Result<String, String> {
-    if !crate::telegram::has_session() {
-        return Err("Telegram: public link (log in from Open menu for series files)".into());
-    }
-    let cfg = crate::telegram::load_api_config().ok_or("Telegram: API credentials missing")?;
-    let (local, file) = crate::telegram::stream_url(&cfg, url)?;
-    if let Ok(mut m) = save_sources().lock() {
-        m.insert(local.clone(), (url.to_string(), file.name.clone()));
-    }
-    eprintln!(
-        "pot: telegram streaming {} ({:.1} MiB) via local range server",
-        file.name,
-        file.size as f64 / 1048576.0
-    );
-    Ok(local)
-}
