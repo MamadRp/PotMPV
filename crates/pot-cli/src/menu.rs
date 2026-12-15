@@ -90,6 +90,10 @@ pub enum MenuAction {
     SubShadow(i32),
     CycleSubBack,
     ToggleNormalize,
+    /// Window size percent of video (50/100/150/200), 0 = fit screen.
+    WindowSize(u32),
+    ToggleAutoResize,
+    TogglePasteToPlay,
     AlwaysOnTop,
     Fullscreen,
     Screenshot,
@@ -128,6 +132,8 @@ pub struct MenuState {
     pub sub_shadow_offset: f32,
     pub sub_back_color: String,
     pub audio_normalize: bool,
+    pub auto_resize_window: bool,
+    pub paste_to_play: bool,
     pub audio_tracks: Vec<MenuChoice>,
     pub sub_tracks: Vec<MenuChoice>,
     pub chapters: Vec<MenuChoice>,
@@ -559,6 +565,19 @@ impl Menu {
                         if self.state.deinterlace { "on" } else { "off" }
                     ),
                     MenuAction::ToggleDeinterlace,
+                    false,
+                ),
+                entry_sc("Window Size 50%", MenuAction::WindowSize(50), true, "1"),
+                entry_sc("Window Size 100%", MenuAction::WindowSize(100), false, "2"),
+                entry_sc("Window Size 150%", MenuAction::WindowSize(150), false, "3"),
+                entry_sc("Window Size 200%", MenuAction::WindowSize(200), false, "4"),
+                entry_sc("Fit Window to Screen", MenuAction::WindowSize(0), false, "5"),
+                entry(
+                    format!(
+                        "Auto Resize Window: {}",
+                        if self.state.auto_resize_window { "on" } else { "off" }
+                    ),
+                    MenuAction::ToggleAutoResize,
                     false,
                 ),
                 entry_sc("Fullscreen", MenuAction::Fullscreen, true, "Enter"),
@@ -1139,6 +1158,22 @@ fn build_settings(state: &MenuState) -> Vec<Entry> {
             format!("Buffering cache: {}s", state.cache_secs),
             MenuAction::CycleCache,
             true,
+        ),
+        entry(
+            format!(
+                "Paste Link to Play (Ctrl+V): {}",
+                if state.paste_to_play { "on" } else { "off" }
+            ),
+            MenuAction::TogglePasteToPlay,
+            false,
+        ),
+        entry(
+            format!(
+                "Auto Resize Window: {}",
+                if state.auto_resize_window { "on" } else { "off" }
+            ),
+            MenuAction::ToggleAutoResize,
+            false,
         ),
         entry(
             format!("Rotate: {}°", state.rotate),

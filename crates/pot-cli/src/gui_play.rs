@@ -112,6 +112,8 @@ pub(crate) struct Controls {
     pub(crate) sub_back_color: String,
     pub(crate) audio_normalize: bool,
     pub(crate) time_remaining: bool,
+    pub(crate) auto_resize_window: bool,
+    pub(crate) paste_to_play: bool,
 }
 
 impl Repeat {
@@ -247,6 +249,8 @@ pub fn run(a: &Args) -> Result<(), String> {
         sub_back_color: cfg.subtitle.back_color.clone(),
         audio_normalize: cfg.audio_normalize,
         time_remaining: cfg.time_remaining,
+        auto_resize_window: cfg.auto_resize_window,
+        paste_to_play: cfg.paste_to_play,
     };
 
     let mut window = WindowSink::new("PotMPV", width, height, false)?;
@@ -432,6 +436,8 @@ fn save_config(cfg: &mut pot_core::config::PlayerConfig, ctl: &Controls, path: &
     cfg.subtitle.back_color = ctl.sub_back_color.clone();
     cfg.audio_normalize = ctl.audio_normalize;
     cfg.time_remaining = ctl.time_remaining;
+    cfg.auto_resize_window = ctl.auto_resize_window;
+    cfg.paste_to_play = ctl.paste_to_play;
     if let Err(e) = cfg.save(path) {
         eprintln!("pot: cannot save settings {}: {e}", path.display());
     }
@@ -482,6 +488,15 @@ fn run_idle(
                 continue;
             }
             match key {
+                // Ctrl+V paste-to-play (idle window): a copied link or
+                // file path starts playing at once. Panels above keep
+                // Ctrl+V for pasting into the panel input.
+                Key::Paste if ctl.paste_to_play => {
+                    if let Some(media) = crate::gui_mpv::clipboard_media() {
+                        return vec![media];
+                    }
+                    dirty = true;
+                }
                 Key::Escape if menu.is_open() => {
                     menu.close();
                     dirty = true;
@@ -771,6 +786,8 @@ fn idle_menu_state(
         deinterlace: ctl.deinterlace,
         sub_delay_ms: ctl.sub_delay_ms,
         audio_delay_ms: ctl.audio_delay_ms,
+        auto_resize_window: ctl.auto_resize_window,
+        paste_to_play: ctl.paste_to_play,
         recent,
         ..MenuState::default()
     }
@@ -840,6 +857,14 @@ fn apply_idle_menu_action(
         }
         ToggleDeinterlace => {
             ctl.deinterlace = !ctl.deinterlace;
+            IdleAction::None
+        }
+        ToggleAutoResize => {
+            ctl.auto_resize_window = !ctl.auto_resize_window;
+            IdleAction::None
+        }
+        TogglePasteToPlay => {
+            ctl.paste_to_play = !ctl.paste_to_play;
             IdleAction::None
         }
         SubDelay(d) => {

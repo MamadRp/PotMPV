@@ -91,6 +91,12 @@ pub fn clipboard_text() -> Option<String> {
         Some(t)
     }
 }
+/// Ctrl+V paste-to-play: the clipboard as a playable URL/file, if it
+/// holds one. Non-media clipboard text returns None (ignored quietly).
+pub fn clipboard_media() -> Option<String> {
+    clipboard_text().and_then(|t| crate::stream::clipboard_media(&t))
+}
+
 pub fn start_panel_download(url: &str) -> Result<String, String> {
     let url = crate::stream::normalize_url(url.trim());
     if url.is_empty() {
@@ -221,12 +227,16 @@ fn sync_downloads(ui: &Ui, overlay: &mut Option<pot_gui::x11::OverlayWindow>) {
     }
 }
 
-/// Start (or resume) saving the playing stream into ~/Videos/PotMPV
-/// under its exact title. Returns false if already downloading it.
+/// Start saving the playing stream into ~/Videos/PotMPV under its
+/// exact title. With a real-file cache download running, Save copies
+/// that already-downloaded file (waiting for the same download if it
+/// is still going) — never a second download. Only the direct-stream
+/// fallback path downloads again. Returns false if already saving.
 fn start_save(
     source: &str,
     title: &str,
     downloads: &mut Vec<crate::stream::SharedDownload>,
+    cache: Option<&crate::stream::CacheStream>,
 ) -> bool {
     if downloads.iter().any(|dl| {
         dl.lock()
@@ -234,11 +244,65 @@ fn start_save(
     }) {
         return false;
     }
-    let dir = crate::stream::save_dir();
-    let dl = crate::stream::start_download_named(source, &dir, Some(title));
+    let dl = match cache {
+        Some(cache) if cache.failed().is_none() => {
+            pot_log(&format!(
+                "pot: save requested for {title:?}; copying cache file, no re-download"
+            ));
+            cache.request_save(title)
+        }
+        _ => {
+            let dir = crate::stream::save_dir();
+            crate::stream::start_download_named(source, &dir, Some(title))
+        }
+    };
     downloads.push(dl.clone());
     add_global_download(dl);
     true
+}
+
+/// Resize the window for the loaded video: percent of natural size
+/// (50/100/150/200) or 0 = fit screen. Aspect of the video area is
+/// preserved and the window never exceeds the screen, so the whole
+/// picture is visible — no cropping, no half display.
+fn resize_window_for_video(
+    mpv: &mut Mpv,
+    window: &WindowSink,
+    ui: &Ui,
+    percent: u32,
+) -> Option<(u32, u32)> {
+    if window.is_fullscreen() {
+        return None;
+    }
+    let vw = mpv
+        .get_i64("dwidth")
+        .or_else(|| mpv.get_i64("video-params/w"))
+        .or_else(|| mpv.get_i64("width"))?;
+    let vh = mpv
+        .get_i64("dheight")
+        .or_else(|| mpv.get_i64("video-params/h"))
+        .or_else(|| mpv.get_i64("height"))?;
+    if vw <= 0 || vh <= 0 {
+        return None;
+    }
+    let (screen_w, screen_h) = window.monitor_size().unwrap_or((1920, 1080));
+    let (win_w, win_h) = window.size();
+    let rect = ui.video_rect(win_w as u32, win_h as u32);
+    let chrome_h = (win_h as u32).saturating_sub(rect.h.max(1));
+    let (w, h) = pot_gui::window::percent_window_size(
+        vw as u32,
+        vh as u32,
+        percent,
+        screen_w,
+        screen_h,
+        chrome_h,
+    );
+    window.resize_to(w, h);
+    pot_log(&format!(
+        "pot: window sized {w}x{h} for video {vw}x{vh} ({}% , screen {screen_w}x{screen_h})",
+        if percent == 0 { "fit".to_string() } else { percent.to_string() }
+    ));
+    Some((w, h))
 }
 
 pub(crate) fn pot_log(msg: &str) {
@@ -828,22 +892,42 @@ fn play_track(
     if crate::stream::is_youtube(path) {
         crate::stream::ensure_youtube_support();
     }
+    // Real-file buffering: http(s) streams download into a playable
+    // .mkv under ~/.cache/pot while playing (PotPlayer cache file).
+    // Playback starts from the growing file once a few seconds are on
+    // disk; resolve/live/download failure falls back to direct mpv
+    // streaming of the original URL in the loop below.
+    let mut cache_stream: Option<crate::stream::CacheStream> =
+        if is_url && crate::stream::cacheable_url(path) {
+            Some(crate::stream::start_cache_stream(path, &opts.quality))
+        } else {
+            None
+        };
+    let mut load_issued = cache_stream.is_none();
+    let mut using_cache_file = false;
+    let mut fell_back_to_direct = false;
+    let mut cache_title_applied = false;
+    let mut auto_resized = false;
     video.wait_viewable(Duration::from_millis(500));
     let _ = mpv.drain_events();
-    let track_started = Instant::now();
+    let mut track_started = Instant::now();
     // Resume/start position goes into loadfile itself (start=...), so
     // mpv seeks before the first frame is presented. The old flow
     // played from zero and seeked once duration was known — black
     // picture, then a jump to the saved position.
-    let load_result = match start_ms {
-        Some(ms) => {
-            let start_opt = format!("start={:.3}", ms as f64 / 1000.0);
-            mpv.command(&["loadfile", path, "replace", &start_opt])
+    if load_issued {
+        let load_result = match start_ms {
+            Some(ms) => {
+                let start_opt = format!("start={:.3}", ms as f64 / 1000.0);
+                mpv.command(&["loadfile", path, "replace", &start_opt])
+            }
+            None => mpv.command(&["loadfile", path, "replace"]),
+        };
+        if let Err(e) = load_result {
+            return Ok(Action::Failed(e));
         }
-        None => mpv.command(&["loadfile", path, "replace"]),
-    };
-    if let Err(e) = load_result {
-        return Ok(Action::Failed(e));
+    } else {
+        show(mpv, "Buffering stream to cache file…");
     }
     video.refresh_input_shape();
     let mut pending_seek: Option<u64> = None;
@@ -945,6 +1029,92 @@ fn play_track(
             action = Action::OpenFiles(vec![link]);
             break;
         }
+        // Real-file buffering state machine: start playback from the
+        // growing cache file when ready, or fall back to direct
+        // streaming when resolving/downloading failed or it is live.
+        if let Some(cache) = &cache_stream {
+            if !cache_title_applied {
+                if let Some(title) = cache.title() {
+                    display_title = title;
+                    window.set_title(&format!("PotMPV — {display_title}"));
+                    cache_title_applied = true;
+                }
+            }
+            if !load_issued {
+                if let Some(file) = cache.ready_to_play() {
+                    let file = file.display().to_string();
+                    pot_log(&format!("pot: playing growing cache file {file}"));
+                    let load_result = match start_ms {
+                        Some(ms) => {
+                            let start_opt = format!("start={:.3}", ms as f64 / 1000.0);
+                            mpv.command(&["loadfile", &file, "replace", &start_opt])
+                        }
+                        None => mpv.command(&["loadfile", &file, "replace"]),
+                    };
+                    match load_result {
+                        Ok(()) => {
+                            load_issued = true;
+                            using_cache_file = true;
+                            track_started = Instant::now();
+                        }
+                        Err(e) => {
+                            pot_log(&format!(
+                                "pot: cache file load failed ({e}); direct streaming fallback"
+                            ));
+                            fell_back_to_direct = true;
+                            load_issued = true;
+                            track_started = Instant::now();
+                            let _ = mpv.command(&["loadfile", path, "replace"]);
+                        }
+                    }
+                } else if track_started.elapsed() > Duration::from_secs(90) {
+                    pot_log("pot: cache resolve timed out; direct streaming");
+                    fell_back_to_direct = true;
+                    load_issued = true;
+                    track_started = Instant::now();
+                    let _ = mpv.command(&["loadfile", path, "replace"]);
+                } else if let Some(reason) = cache.failed() {
+                    pot_log(&format!(
+                        "pot: cache buffering unavailable ({reason}); direct streaming"
+                    ));
+                    fell_back_to_direct = true;
+                    load_issued = true;
+                    track_started = Instant::now();
+                    let load_result = match start_ms {
+                        Some(ms) => {
+                            let start_opt = format!("start={:.3}", ms as f64 / 1000.0);
+                            mpv.command(&["loadfile", path, "replace", &start_opt])
+                        }
+                        None => mpv.command(&["loadfile", path, "replace"]),
+                    };
+                    if let Err(e) = load_result {
+                        action = Action::Failed(e);
+                        break;
+                    }
+                }
+            } else if using_cache_file && !fell_back_to_direct {
+                // Download died mid-playback: continue from the same
+                // position over direct streaming instead of stopping
+                // at the end of the partial file.
+                if let Some(reason) = cache.failed() {
+                    if !cache.is_finished_ok()
+                        && (duration_ms == 0 || position_ms + 2_000 < duration_ms)
+                    {
+                        pot_log(&format!(
+                            "pot: cache download failed mid-stream ({reason}); direct fallback at {}ms",
+                            position_ms
+                        ));
+                        fell_back_to_direct = true;
+                        using_cache_file = false;
+                        loaded = false;
+                        saw_start = false;
+                        track_started = Instant::now();
+                        let start_opt = format!("start={:.3}", position_ms as f64 / 1000.0);
+                        let _ = mpv.command(&["loadfile", path, "replace", &start_opt]);
+                    }
+                }
+            }
+        }
         if ui.panel_open() {
             panel_tick(ui);
             sync_downloads(ui, &mut overlay.2);
@@ -1018,6 +1188,11 @@ fn play_track(
                             }
                         }
                     }
+                    if ctl.auto_resize_window && !auto_resized {
+                        if resize_window_for_video(mpv, window, ui, 100).is_some() {
+                            auto_resized = true;
+                        }
+                    }
                     if let Some(db) = db {
                         let _ = db.record_open(path, duration_ms);
                     }
@@ -1037,7 +1212,24 @@ fn play_track(
                         } else {
                             "failed to load".to_string()
                         };
-                        if is_url {
+                        if using_cache_file && !fell_back_to_direct {
+                            // Growing cache file would not play: fall
+                            // back to direct streaming at this position
+                            // before showing any error.
+                            pot_log(&format!(
+                                "pot: cache file playback failed ({message}); direct streaming fallback"
+                            ));
+                            fell_back_to_direct = true;
+                            using_cache_file = false;
+                            failed_idle = false;
+                            saw_start = false;
+                            loaded = false;
+                            track_started = Instant::now();
+                            let start_opt =
+                                format!("start={:.3}", position_ms as f64 / 1000.0);
+                            let _ =
+                                mpv.command(&["loadfile", path, "replace", &start_opt]);
+                        } else if is_url {
                             // Stream failed: keep the window open with
                             // the real error on screen instead of
                             // exiting like a crash. User can open
@@ -1069,7 +1261,7 @@ fn play_track(
                 video.raise();
             }
         }
-        if !loaded && !failed_idle && track_started.elapsed() > load_timeout {
+        if load_issued && !loaded && !failed_idle && track_started.elapsed() > load_timeout {
             let message = if last_log.is_empty() {
                 "timed out loading (bad file or unreachable stream)".to_string()
             } else {
@@ -1092,7 +1284,18 @@ fn play_track(
         // ranges, widened by a same-URL download's progress.
         if is_url && last_buffered.elapsed() >= Duration::from_millis(250) {
             last_buffered = Instant::now();
-            if duration_ms > 0 {
+            if let Some(cache) = &cache_stream {
+                if using_cache_file || !load_issued {
+                    if let Some(frac) = cache.fraction() {
+                        let ranges = vec![(0.0f32, frac)];
+                        if ranges != buffered {
+                            buffered = ranges;
+                            dirty = true;
+                        }
+                    }
+                }
+            }
+            if duration_ms > 0 && !(using_cache_file && cache_stream.is_some()) {
                 let dur = duration_ms as f64 / 1000.0;
                 let (cache_ranges, cache_end, cache_bytes) = mpv.cache_state();
                 if let Some(bytes) = cache_bytes {
@@ -1147,7 +1350,14 @@ fn play_track(
         if last_net.elapsed() >= Duration::from_secs(1) {
             last_net = Instant::now();
             let mut label = String::new();
-            if is_url {
+            if let Some(cache) = &cache_stream {
+                if let Ok(st) = cache.state().lock() {
+                    if !st.finished && !st.speed.is_empty() {
+                        label = st.speed.clone();
+                    }
+                }
+            }
+            if label.is_empty() && is_url {
                 if net_rate_smooth > 1024.0 {
                     label = crate::stream::format_rate(net_rate_smooth);
                 } else if let Some(speed) = mpv.get_i64("cache-speed") {
@@ -1178,7 +1388,7 @@ fn play_track(
                 })
             });
             ui.set_save_visible(
-                is_url && loaded && !failed_idle,
+                is_url && (loaded || cache_stream.is_some()) && !failed_idle,
                 if active {
                     "Saving"
                 } else if saved {
@@ -1233,6 +1443,21 @@ fn play_track(
         if let Some(d) = mpv.get_double("duration") {
             if d > 0.0 {
                 duration_ms = (d * 1000.0).round() as u64;
+            }
+        }
+        if using_cache_file {
+            if let Some(cache) = &cache_stream {
+                if let Ok(st) = cache.state().lock() {
+                    if let Some(d) = st.duration_secs {
+                        duration_ms = duration_ms.max((d * 1000.0).round() as u64);
+                    }
+                }
+            }
+        }
+        // Video params can land after FileLoaded; auto-resize then.
+        if ctl.auto_resize_window && !auto_resized && loaded {
+            if resize_window_for_video(mpv, window, ui, 100).is_some() {
+                auto_resized = true;
             }
         }
         if let Some(p) = mpv.get_double("time-pos") {
@@ -1293,8 +1518,37 @@ fn play_track(
             }
         }
         if mpv.get_flag("eof-reached").unwrap_or(false) {
-            action = Action::End;
-            break;
+            let cache_incomplete = cache_stream
+                .as_ref()
+                .map(|c| using_cache_file && !c.is_finished_ok() && c.failed().is_none())
+                .unwrap_or(false);
+            if cache_incomplete {
+                // Playhead caught up with the growing file. This is
+                // buffering, not the end: wait for more media, then
+                // seek to the same spot so mpv re-reads past the old
+                // EOF and keep playing.
+                if last_buffering.elapsed() >= Duration::from_secs(1) {
+                    show(mpv, "Buffering…");
+                    last_buffering = Instant::now();
+                }
+                let ahead_secs = cache_stream
+                    .as_ref()
+                    .and_then(|c| {
+                        c.state()
+                            .lock()
+                            .ok()
+                            .and_then(|st| st.media_secs)
+                    })
+                    .unwrap_or(0.0)
+                    - position_ms as f64 / 1000.0;
+                if ahead_secs > 5.0 {
+                    seek_abs(mpv, position_ms);
+                    let _ = mpv.set_prop("pause", "no");
+                }
+            } else {
+                action = Action::End;
+                break;
+            }
         }
         if stats && last_stats.elapsed() >= Duration::from_secs(1) {
             eprintln!(
@@ -1358,6 +1612,22 @@ fn play_track(
                     _ => {}
                 }
                 dirty = true;
+                continue;
+            }
+            if key == Key::Paste {
+                // Ctrl+V paste-to-play. Panels/search above already
+                // consumed Ctrl+V for their inputs; here a copied link
+                // or file path starts playing immediately.
+                if ctl.paste_to_play {
+                    match clipboard_media() {
+                        Some(media) => {
+                            pot_log(&format!("pot: paste-to-play {media}"));
+                            action = Action::OpenFiles(vec![media]);
+                            break;
+                        }
+                        None => show(mpv, "Clipboard has no link or file"),
+                    }
+                }
                 continue;
             }
             if key == Key::Escape {
@@ -1505,7 +1775,7 @@ fn play_track(
                             .ok()
                             .and_then(|m| m.get(path).cloned())
                             .unwrap_or_else(|| (path.to_string(), display_title.clone()));
-                        if start_save(&src, &ttl, downloads) {
+                        if start_save(&src, &ttl, downloads, cache_stream.as_ref()) {
                             show(
                                 mpv,
                                 &format!("Saving to {}", crate::stream::save_dir().display()),
@@ -1866,6 +2136,14 @@ fn play_track(
     if let Some(db) = db {
         let _ = db.add_watch_seconds(track_started.elapsed().as_secs());
     }
+    // Cache file cleanup on close / next stream, unless saved (the
+    // save copy thread owns it then) or repeating this same stream.
+    if let Some(cache) = &cache_stream {
+        let repeat_same = action == Action::End && ctl.repeat == Repeat::One;
+        if !repeat_same {
+            cache.cancel_and_cleanup();
+        }
+    }
     Ok(action)
 }
 
@@ -2096,6 +2374,22 @@ fn apply_command(
             ctl.aspect = pot_core::config::AspectMode::Fit;
             apply_aspect(mpv, ctl.aspect);
             show(mpv, "Aspect: fit");
+        }
+        WindowSize { percent } => {
+            match resize_window_for_video(mpv, window, ui, percent) {
+                Some((w, h)) => show(
+                    mpv,
+                    &format!(
+                        "Window {}: {w}x{h}",
+                        if percent == 0 {
+                            "fit to screen".to_string()
+                        } else {
+                            format!("{percent}%")
+                        }
+                    ),
+                ),
+                None => show(mpv, "Window size: no video yet"),
+            }
         }
         FrameStep { frames } => {
             let _ = mpv.set_prop("pause", "yes");
@@ -2483,6 +2777,8 @@ fn menu_state(
         sub_shadow_offset: ctl.sub_shadow_offset,
         sub_back_color: ctl.sub_back_color.clone(),
         audio_normalize: ctl.audio_normalize,
+        auto_resize_window: ctl.auto_resize_window,
+        paste_to_play: ctl.paste_to_play,
         audio_tracks: track_choices(mpv, "audio"),
         sub_tracks: track_choices(mpv, "sub"),
         chapters: chapter_choices(mpv),
@@ -2835,6 +3131,48 @@ fn apply_menu_action(
                 } else {
                     "Normalize volume: off"
                 },
+            );
+            Action::None
+        }
+        WindowSize(percent) => {
+            match resize_window_for_video(mpv, window, ui, percent) {
+                Some((w, h)) => show(
+                    mpv,
+                    &format!(
+                        "Window {}: {w}x{h}",
+                        if percent == 0 {
+                            "fit to screen".to_string()
+                        } else {
+                            format!("{percent}%")
+                        }
+                    ),
+                ),
+                None => show(mpv, "Window size: no video yet"),
+            }
+            Action::None
+        }
+        ToggleAutoResize => {
+            ctl.auto_resize_window = !ctl.auto_resize_window;
+            show(
+                mpv,
+                &format!(
+                    "Auto resize window: {}",
+                    if ctl.auto_resize_window { "on" } else { "off" }
+                ),
+            );
+            if ctl.auto_resize_window {
+                let _ = resize_window_for_video(mpv, window, ui, 100);
+            }
+            Action::None
+        }
+        TogglePasteToPlay => {
+            ctl.paste_to_play = !ctl.paste_to_play;
+            show(
+                mpv,
+                &format!(
+                    "Paste link to play (Ctrl+V): {}",
+                    if ctl.paste_to_play { "on" } else { "off" }
+                ),
             );
             Action::None
         }

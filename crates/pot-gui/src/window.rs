@@ -15,7 +15,7 @@ use std::sync::{mpsc, Arc, Condvar, Mutex};
 use std::thread::{self, JoinHandle};
 use std::time::Duration;
 
-use winit::dpi::LogicalSize;
+use winit::dpi::{LogicalSize, PhysicalSize};
 use winit::event::{
     ElementState, Event, KeyboardInput, MouseButton, MouseScrollDelta, VirtualKeyCode, WindowEvent,
 };
@@ -42,6 +42,8 @@ enum UserEvent {
     DragResize(ResizeDirection),
     CursorVisible(bool),
     AlwaysOnTop(bool),
+    /// Resize the window to this physical inner size.
+    Resize(u32, u32),
 }
 
 /// Window edge used to start a borderless resize drag.
@@ -113,6 +115,8 @@ struct Shared {
     x11_window: AtomicU64,
     /// DPI scale reported by the window manager (1.0 = 96 dpi).
     scale: Mutex<f64>,
+    /// Current monitor size in physical pixels, for fit-to-screen.
+    monitor: Mutex<Option<(u32, u32)>>,
     ctrl: AtomicBool,
 }
 
@@ -132,6 +136,7 @@ impl Shared {
             on_top: AtomicBool::new(false),
             x11_window: AtomicU64::new(0),
             scale: Mutex::new(1.0),
+            monitor: Mutex::new(None),
             ctrl: AtomicBool::new(false),
         }
     }
@@ -380,6 +385,20 @@ impl WindowSink {
         self.shared.scale.lock().map(|s| *s).unwrap_or(1.0)
     }
 
+    /// Resize the window to a physical inner size (video-fit sizing).
+    /// The window thread un-maximizes first; fullscreen is left alone
+    /// by callers checking `is_fullscreen`.
+    pub fn resize_to(&self, width: u32, height: u32) {
+        self.shared
+            .send(UserEvent::Resize(width.max(1), height.max(1)));
+    }
+
+    /// Current monitor size in physical pixels, once the window
+    /// thread has reported it.
+    pub fn monitor_size(&self) -> Option<(u32, u32)> {
+        self.shared.monitor.lock().ok().and_then(|m| *m)
+    }
+
     /// Whether the window was closed by the user.
     pub fn is_open(&self) -> bool {
         self.shared.open.load(Ordering::Relaxed)
@@ -570,6 +589,7 @@ fn run_window_thread(
     let size = app.window.inner_size();
     shared.set_size(size.width.max(1), size.height.max(1));
     shared.set_scale(app.window.scale_factor());
+    update_monitor(&app.window, &shared);
     #[cfg(target_os = "linux")]
     {
         use winit::platform::x11::WindowExtX11;
@@ -583,6 +603,7 @@ fn run_window_thread(
         *control_flow = ControlFlow::Wait;
         match event {
             Event::UserEvent(UserEvent::Wake) => {
+                update_monitor(&app.window, &shared);
                 // Some X11/WM combinations resize the native window without
                 // winit emitting `Resized` (observed with Muffin). Re-check
                 // the real size on every wake so the skin and the embedded
@@ -653,6 +674,17 @@ fn run_window_thread(
             }
             Event::UserEvent(UserEvent::CursorVisible(visible)) => {
                 app.window.set_cursor_visible(visible);
+            }
+            Event::UserEvent(UserEvent::Resize(width, height)) => {
+                if !app.fullscreen {
+                    if app.window.is_maximized() {
+                        app.window.set_maximized(false);
+                    }
+                    app.window.set_inner_size(PhysicalSize::new(width, height));
+                    if std::env::var_os("POT_DEBUG_INPUT").is_some() {
+                        eprintln!("pot: window resize_to {width}x{height}");
+                    }
+                }
             }
             Event::UserEvent(UserEvent::AlwaysOnTop(on_top)) => {
                 app.window.set_window_level(if on_top {
@@ -779,6 +811,118 @@ fn run_window_thread(
             _ => {}
         }
     });
+}
+
+
+fn update_monitor(window: &Window, shared: &Shared) {
+    if let Some(monitor) = window.current_monitor() {
+        let size = monitor.size();
+        if size.width > 0 && size.height > 0 {
+            if let Ok(mut slot) = shared.monitor.lock() {
+                *slot = Some((size.width, size.height));
+            }
+        }
+    }
+}
+
+/// Smallest window the skin stays usable at (matches min inner size).
+pub const MIN_WINDOW: (u32, u32) = (480, 320);
+
+/// Window size that shows the whole video at its natural size, scaled
+/// down (never up) to fit the screen with a margin for the taskbar /
+/// desktop chrome. `chrome_h` is the skin height around the video
+/// (title + bottom bars), so the video area keeps the exact aspect:
+/// no cropping, no half display. Pure math, unit-tested.
+pub fn fit_window_size(
+    video_w: u32,
+    video_h: u32,
+    screen_w: u32,
+    screen_h: u32,
+    chrome_h: u32,
+) -> (u32, u32) {
+    percent_window_size(video_w, video_h, 100, screen_w, screen_h, chrome_h)
+}
+
+/// Window size at `percent` of the video's natural size (50/100/150/
+/// 200), capped so the whole window still fits the screen; percent 0
+/// means fit-to-screen (as large as the screen allows). Aspect of the
+/// video area is always preserved.
+pub fn percent_window_size(
+    video_w: u32,
+    video_h: u32,
+    percent: u32,
+    screen_w: u32,
+    screen_h: u32,
+    chrome_h: u32,
+) -> (u32, u32) {
+    if video_w == 0 || video_h == 0 || screen_w == 0 || screen_h == 0 {
+        return MIN_WINDOW;
+    }
+    // Leave room for the taskbar/panel and a little breathing space.
+    let avail_w = screen_w.saturating_sub(32).max(MIN_WINDOW.0);
+    let avail_h = screen_h
+        .saturating_sub(72)
+        .saturating_sub(chrome_h)
+        .max(MIN_WINDOW.1.saturating_sub(chrome_h).max(120));
+    let fit_scale = (avail_w as f64 / video_w as f64).min(avail_h as f64 / video_h as f64);
+    let scale = if percent == 0 {
+        fit_scale
+    } else {
+        (percent as f64 / 100.0).min(fit_scale)
+    };
+    let w = (video_w as f64 * scale).round() as u32;
+    let h = (video_h as f64 * scale).round() as u32 + chrome_h;
+    (
+        w.clamp(MIN_WINDOW.0, screen_w.max(MIN_WINDOW.0)),
+        h.clamp(MIN_WINDOW.1, screen_h.max(MIN_WINDOW.1)),
+    )
+}
+
+#[cfg(test)]
+mod sizing_tests {
+    use super::{fit_window_size, percent_window_size};
+
+    #[test]
+    fn natural_size_when_it_fits() {
+        // 720p video on a 1080p screen: window = video + chrome.
+        assert_eq!(fit_window_size(1280, 720, 1920, 1080, 90), (1280, 810));
+    }
+
+    #[test]
+    fn oversized_video_scales_down_to_screen() {
+        // 4K video on 1080p: whole picture visible, aspect kept,
+        // window inside the screen with margin.
+        let (w, h) = fit_window_size(3840, 2160, 1920, 1080, 90);
+        assert!(w <= 1920 - 32 && h <= 1080 - 72, "{w}x{h}");
+        let video_h = h - 90;
+        assert!((w as f64 / video_h as f64 - 16.0 / 9.0).abs() < 0.02);
+    }
+
+    #[test]
+    fn portrait_video_fits_by_height() {
+        let (w, h) = fit_window_size(1080, 1920, 1920, 1080, 90);
+        assert!(h <= 1080 - 72 && w < 1080, "{w}x{h}");
+        assert!((w as f64 / (h - 90) as f64 - 1080.0 / 1920.0).abs() < 0.02);
+    }
+
+    #[test]
+    fn percent_sizes_and_cap() {
+        assert_eq!(percent_window_size(1280, 720, 50, 1920, 1080, 90), (640, 450));
+        assert_eq!(percent_window_size(1280, 720, 100, 1920, 1080, 90), (1280, 810));
+        // 200% would overflow: capped to fit the screen.
+        let (w, h) = percent_window_size(1280, 720, 200, 1920, 1080, 90);
+        assert!(w <= 1920 - 32 && h <= 1080 - 72, "{w}x{h}");
+        // Fit-to-screen grows a small video to fill the screen.
+        let (w, h) = percent_window_size(640, 360, 0, 1920, 1080, 90);
+        assert!(w > 1500 && h <= 1080 - 72, "{w}x{h}");
+    }
+
+    #[test]
+    fn degenerate_inputs_stay_usable() {
+        assert_eq!(fit_window_size(0, 0, 1920, 1080, 90), (480, 320));
+        let (w, h) = percent_window_size(320, 240, 50, 1920, 1080, 90);
+        assert!(w >= 480 && h >= 320, "{w}x{h}");
+    }
 }
 
 /// GPU surface + texture + pipeline owned by the window thread.

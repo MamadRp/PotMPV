@@ -42,6 +42,9 @@ pub enum Command {
     Maximize,
     Restore,
     FitScreen,
+    /// Resize the window to a percentage of the video size
+    /// (50/100/150/200), or 0 = fit the screen, keeping aspect.
+    WindowSize { percent: u32 },
     ToggleRepeat,
     ToggleShuffle,
     AddBookmark,
@@ -158,6 +161,7 @@ impl Command {
             Maximize => "CMD_MAX_WINDOW",
             Restore => "CMD_RESTORE_WINDOW",
             FitScreen => "ID_FULL_FIT_SCREEN",
+            WindowSize { .. } => "ID_WINDOW_SIZE",
             ToggleRepeat => "ID_REPEAT",
             ToggleShuffle => "ID_SHUFFLE",
             AddBookmark | NextBookmark | PrevBookmark => "ID_BOOKMARK",

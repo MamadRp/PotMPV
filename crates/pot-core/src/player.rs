@@ -348,6 +348,7 @@ impl PlayerEngine {
             | Maximize
             | Restore
             | FitScreen
+            | WindowSize { .. }
             | SelectAudioTrack { .. }
             | SelectSubtitleTrack { .. }
             | ToggleSubtitle

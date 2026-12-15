@@ -102,6 +102,13 @@ pub fn key_to_command(key: Key) -> Option<Command> {
         Key::Char('y') => Some(ToggleDeinterlace),
         Key::Char('l') => Some(LoadSubtitle),
         Key::Char('o') => Some(Open),
+        // Window size like PotPlayer: 1..4 = 50/100/150/200% of the
+        // video, 5 (or 0) = fit the screen, aspect always kept.
+        Key::Char('1') => Some(WindowSize { percent: 50 }),
+        Key::Char('2') => Some(WindowSize { percent: 100 }),
+        Key::Char('3') => Some(WindowSize { percent: 150 }),
+        Key::Char('4') => Some(WindowSize { percent: 200 }),
+        Key::Char('5') | Key::Char('0') => Some(WindowSize { percent: 0 }),
         Key::Tab => Some(TogglePlaylist),
         // Original sync keys: ,/. subtitle sync, Shift+,/. (< >) audio
         // sync, / resets subtitle sync, Shift+/ (?) resets audio sync.
@@ -255,5 +262,14 @@ mod tests {
             resolve_binding(Key::Space, &overrides),
             Some(Command::ToggleMute)
         );
+    }
+
+    #[test]
+    fn window_size_keys() {
+        assert_eq!(key_to_command(Key::Char('1')), Some(Command::WindowSize { percent: 50 }));
+        assert_eq!(key_to_command(Key::Char('2')), Some(Command::WindowSize { percent: 100 }));
+        assert_eq!(key_to_command(Key::Char('3')), Some(Command::WindowSize { percent: 150 }));
+        assert_eq!(key_to_command(Key::Char('4')), Some(Command::WindowSize { percent: 200 }));
+        assert_eq!(key_to_command(Key::Char('5')), Some(Command::WindowSize { percent: 0 }));
     }
 }

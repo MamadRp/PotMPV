@@ -142,6 +142,17 @@ pub struct PlayerConfig {
     pub audio_normalize: bool,
     #[serde(default)]
     pub time_remaining: bool,
+    /// Resize the window to fit each video on load (PotPlayer-style),
+    /// never larger than the screen.
+    #[serde(default = "default_true")]
+    pub auto_resize_window: bool,
+    /// Ctrl+V with a copied link/file path starts playing it.
+    #[serde(default = "default_true")]
+    pub paste_to_play: bool,
+}
+
+fn default_true() -> bool {
+    true
 }
 
 impl Default for PlayerConfig {
@@ -169,6 +180,8 @@ impl Default for PlayerConfig {
             deinterlace: false,
             audio_normalize: false,
             time_remaining: false,
+            auto_resize_window: true,
+            paste_to_play: true,
         }
     }
 }
@@ -205,6 +218,22 @@ mod tests {
         assert_eq!(c.renderer, VideoRenderer::Auto);
         assert_eq!(c.hw_decode, HwDecode::Auto);
         assert_eq!(c.aspect, AspectMode::Fit);
+        assert!(c.auto_resize_window);
+        assert!(c.paste_to_play);
+    }
+
+    #[test]
+    fn old_config_without_new_keys_defaults_on() {
+        let c: PlayerConfig = toml::from_str("volume = 55\n").unwrap();
+        assert_eq!(c.volume, 55);
+        assert!(c.auto_resize_window);
+        assert!(c.paste_to_play);
+        let mut off = PlayerConfig::default();
+        off.auto_resize_window = false;
+        off.paste_to_play = false;
+        let back: PlayerConfig = toml::from_str(&toml::to_string(&off).unwrap()).unwrap();
+        assert!(!back.auto_resize_window);
+        assert!(!back.paste_to_play);
     }
 
     #[test]
