@@ -358,34 +358,6 @@ impl Mpv {
         (code >= 0).then_some(value != 0)
     }
 
-    /// Buffered ranges in seconds from `demuxer-cache-state`
-    /// (`seekable-ranges`: list of {start, end} maps). The property is a
-    /// node, not a string — get_property_string only yields the
-    /// placeholder "cache-state" — so read it with FORMAT_NODE.
-    pub fn cache_ranges(&mut self) -> Vec<(f64, f64)> {
-        let Ok(name) = Self::c_name("demuxer-cache-state") else {
-            return Vec::new();
-        };
-        let mut node = MpvNode {
-            u: MpvNodeUnion { int64: 0 },
-            format: 0,
-        };
-        let code = unsafe {
-            (self.api.get_property)(
-                self.ctx,
-                name.as_ptr(),
-                FORMAT_NODE,
-                &mut node as *mut _ as *mut c_void,
-            )
-        };
-        if code < 0 {
-            return Vec::new();
-        }
-        let ranges = unsafe { parse_seekable_ranges(&node) };
-        unsafe { (self.api.free_node_contents)(&mut node) };
-        ranges
-    }
-
     /// Full demuxer cache state: seekable ranges, cache end (seconds)
     /// and on-disk cache bytes. `file-cache-bytes` covers every
     /// demuxer (separate YouTube audio+video), unlike `cache-speed`
