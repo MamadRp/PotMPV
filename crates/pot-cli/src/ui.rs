@@ -428,6 +428,7 @@ impl Ui {
         height: u32,
         position_ms: u64,
         duration_ms: u64,
+        playing: bool,
     ) {
         let Some(skin) = self.skin.as_ref() else {
             let mut badges = vec![fourcc(&self.media_codec), fourcc(&self.media_audio)];
@@ -594,7 +595,7 @@ impl Ui {
         if duration_ms == 0 && self.title.is_empty() {
             draw_center_logo(frame, w, h, skin.video_rect());
         }
-        draw_crisp_icons(frame, w, h, skin);
+        draw_crisp_icons(frame, w, h, skin, playing);
         self.draw_save_button(frame, width, height);
         draw_window_frame(frame, w, h);
     }
@@ -1443,7 +1444,7 @@ fn draw_window_frame(frame: &mut [u32], w: usize, h: usize) {
 /// original draws sharp white glyphs. These shapes are bold, white
 /// and supersampled (fill_polygon_aa), so they stay sharp at any
 /// window size / DPI. Speaker icon untouched (already clean).
-fn draw_crisp_icons(frame: &mut [u32], w: usize, h: usize, skin: &pot_skin::SkinRenderer) {
+fn draw_crisp_icons(frame: &mut [u32], w: usize, h: usize, skin: &pot_skin::SkinRenderer, playing: bool) {
     for btn in skin.buttons() {
         let kind = match btn.cmd.as_str() {
             "CMD_MEDIA_PLAY" => 0,
@@ -1513,11 +1514,14 @@ fn draw_crisp_icons(frame: &mut [u32], w: usize, h: usize, skin: &pot_skin::Skin
             fill_polygon_aa(frame, w, h, pts, None, ox, oy, s, color);
         };
         match kind {
-            0 => poly(&[(7.0, 4.5), (7.0, 19.5), (20.0, 12.0)]),
-            1 => {
+            // One slot, two states: pause bars while playing, play
+            // triangle while paused (the skin pause sprite underneath
+            // was always covered by this overlay drawing the triangle).
+            0 | 1 if playing => {
                 poly(&[(5.5, 4.5), (10.0, 4.5), (10.0, 19.5), (5.5, 19.5)]);
                 poly(&[(14.0, 4.5), (18.5, 4.5), (18.5, 19.5), (14.0, 19.5)]);
             }
+            0 | 1 => poly(&[(7.0, 4.5), (7.0, 19.5), (20.0, 12.0)]),
             2 => poly(&[(5.5, 5.5), (18.5, 5.5), (18.5, 18.5), (5.5, 18.5)]),
             3 => {
                 poly(&[(4.5, 4.5), (8.0, 4.5), (8.0, 19.5), (4.5, 19.5)]);

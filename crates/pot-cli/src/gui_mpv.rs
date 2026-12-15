@@ -912,6 +912,7 @@ fn play_track(
     let mut black_full: Vec<u32> = Vec::new();
     let mut seq = 0u64;
     let mut dirty = true;
+    let mut last_paused = false;
     let mut action = Action::None;
     let mut last_meta = Instant::now() - Duration::from_secs(2);
     let mut last_win = (0u32, 0u32);
@@ -1246,6 +1247,10 @@ fn play_track(
             }
         }
         let paused = mpv.get_flag("pause").unwrap_or(false);
+        if paused != last_paused {
+            last_paused = paused;
+            dirty = true;
+        }
         if !meta_set && last_meta.elapsed() >= Duration::from_millis(300) {
             last_meta = Instant::now();
             let codec = mpv.get_string("video-codec").unwrap_or_default();
@@ -1913,6 +1918,7 @@ fn present_ui(
         win_h as u32,
         position_ms,
         duration_ms,
+        !paused,
     );
     draw_overlay(
         &mut frame,

@@ -707,7 +707,7 @@ fn run_idle(
             let (vw, vh) = ui.video_size(w as u32, h as u32);
             let black = vec![0u32; vw as usize * vh as usize];
             let mut frame = ui.compose(&black, &state, w as u32, h as u32);
-            ui.draw_skin_labels(&mut frame, w as u32, h as u32, 0, 0);
+            ui.draw_skin_labels(&mut frame, w as u32, h as u32, 0, 0, false);
             ui.draw_playlist(&mut frame, w as u32, h as u32, false);
             ui.draw_panel(&mut frame, w as u32, h as u32);
             menu.blit(&mut frame, w as u32, h as u32);
@@ -1923,6 +1923,7 @@ fn present_frame(
             win_h as u32,
             position_ms,
             duration_ms,
+            !paused,
         );
     }
     draw_overlay(
