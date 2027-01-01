@@ -1001,6 +1001,10 @@ fn play_track(
     // surface can stay black until the compositor restacks us, and
     // one activation at FileLoaded can land before the VO is ready.
     let mut activate_until: Option<Instant> = None;
+    // Black-screen watchdog: when this track loaded, and whether the
+    // one-shot VO recovery already ran for it.
+    let mut loaded_at: Option<Instant> = None;
+    let mut vo_recovered = false;
     let last_activate = Instant::now() - Duration::from_secs(2);
     let load_timeout = if is_url {
         Duration::from_secs(30)
@@ -1197,13 +1201,17 @@ fn play_track(
                 MpvEvent::StartFile => saw_start = true,
                 MpvEvent::FileLoaded => {
                     loaded = true;
+                    loaded_at = Some(Instant::now());
+                    vo_recovered = false;
                     if window.is_fullscreen() {
                         ctl.aspect = pot_core::config::AspectMode::Fit;
                         apply_aspect(mpv, pot_core::config::AspectMode::Fit);
                     }
-                    if first_track {
-                        activate_until = Some(Instant::now() + Duration::from_millis(800));
-                    }
+                    // Every track, not just the first: switching
+                    // videos could leave the VO surface black until
+                    // a seek, because only track one got the
+                    // activation/remap recovery.
+                    activate_until = Some(Instant::now() + Duration::from_millis(800));
                     video.raise_parent(first_track);
                     video.raise();
                     video.refresh_input_shape();
@@ -1229,6 +1237,13 @@ fn play_track(
                             show(mpv, &format!("Resumed at {}", ui::format_time(ms)));
                         }
                     }
+                }
+                MpvEvent::PlaybackRestart => {
+                    // A frame is being presented; make sure the VO
+                    // child is stacked above the skin and shaped.
+                    video.raise();
+                    video.refresh_input_shape();
+                    nudge_until = Some(Instant::now() + Duration::from_millis(180));
                 }
                 MpvEvent::Log(text) => last_log = text,
                 MpvEvent::EndFile { reason, error } => {
@@ -1287,6 +1302,23 @@ fn play_track(
                 let _ = last_activate;
                 video.remap_parent();
                 video.raise();
+            }
+        }
+        // Black-screen watchdog: loaded for over a second but the
+        // video output never configured -> remap/raise/nudge once so
+        // the compositor restacks the VO surface and it presents.
+        if loaded && !vo_recovered {
+            if let Some(at) = loaded_at {
+                if at.elapsed() > Duration::from_millis(1200)
+                    && !mpv.get_flag("vo-configured").unwrap_or(false)
+                {
+                    vo_recovered = true;
+                    pot_log("pot: vo not configured after load; remapping video surface");
+                    video.remap_parent();
+                    video.raise();
+                    video.refresh_input_shape();
+                    nudge_until = Some(Instant::now() + Duration::from_millis(250));
+                }
             }
         }
         if load_issued && !loaded && !failed_idle && track_started.elapsed() > load_timeout {

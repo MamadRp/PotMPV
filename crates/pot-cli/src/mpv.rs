@@ -94,6 +94,8 @@ struct MpvLogRaw {
 pub enum MpvEvent {
     StartFile,
     FileLoaded,
+    /// First frame after load/seek is being presented.
+    PlaybackRestart,
     /// Playback of the current file ended. `reason`: 0 EOF, 2 stop,
     /// 3 quit, 4 error, 5 redirect (mpv `MPV_END_FILE_REASON_*`).
     EndFile {
@@ -310,6 +312,7 @@ impl Mpv {
                     });
                 }
                 8 => out.push(MpvEvent::FileLoaded),
+                21 => out.push(MpvEvent::PlaybackRestart),
                 _ => {}
             }
         }
