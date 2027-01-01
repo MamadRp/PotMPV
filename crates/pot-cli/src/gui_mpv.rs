@@ -939,6 +939,10 @@ fn play_track(
 
     let mut duration_ms = 0u64;
     let mut position_ms = start_ms.unwrap_or(0);
+    // Seek target beyond the downloaded part of a growing cache file:
+    // mpv clamps to the file end and hits EOF, so remember where the
+    // user actually wanted to go and resume there once it downloads.
+    let mut cache_seek_target: Option<u64> = None;
     let mut meta_set = false;
     let mut was_fullscreen = window.is_fullscreen();
     if was_fullscreen {
@@ -1480,6 +1484,11 @@ fn play_track(
         if let Some(p) = mpv.get_double("time-pos") {
             position_ms = (p.max(0.0) * 1000.0).round() as u64;
         }
+        if let Some(target) = cache_seek_target {
+            if position_ms + 1_500 >= target {
+                cache_seek_target = None;
+            }
+        }
         if let Some(ms) = pending_seek.take() {
             if duration_ms > 0 {
                 seek_abs(mpv, ms.min(duration_ms.saturating_sub(1)));
@@ -1548,6 +1557,7 @@ fn play_track(
                     show(mpv, "Buffering…");
                     last_buffering = Instant::now();
                 }
+                let resume_ms = cache_seek_target.unwrap_or(position_ms);
                 let ahead_secs = cache_stream
                     .as_ref()
                     .and_then(|c| {
@@ -1557,9 +1567,10 @@ fn play_track(
                             .and_then(|st| st.media_secs)
                     })
                     .unwrap_or(0.0)
-                    - position_ms as f64 / 1000.0;
+                    - resume_ms as f64 / 1000.0;
                 if ahead_secs > 5.0 {
-                    seek_abs(mpv, position_ms);
+                    seek_abs(mpv, resume_ms);
+                    cache_seek_target = None;
                     let _ = mpv.set_prop("pause", "no");
                 }
             } else {
@@ -2076,6 +2087,7 @@ fn play_track(
                 duration_ms,
                 position_ms,
                 &mut ab_repeat,
+                &mut cache_seek_target,
             );
             if action != Action::None {
                 break;
@@ -2302,6 +2314,7 @@ fn apply_command(
     duration_ms: u64,
     position_ms: u64,
     ab_repeat: &mut Option<(u64, Option<u64>)>,
+    cache_seek_target: &mut Option<u64>,
 ) -> Action {
     use Command::*;
     match cmd {
@@ -2332,7 +2345,9 @@ fn apply_command(
             if duration_ms == 0 {
                 let _ = mpv.command(&["seek", "5", "relative"]);
             } else {
-                seek_abs(mpv, (position_ms + 5_000).min(duration_ms));
+                let target = (position_ms + 5_000).min(duration_ms);
+                *cache_seek_target = Some(target);
+                seek_abs(mpv, target);
             }
         }
         SeekBackward => {
@@ -2345,6 +2360,7 @@ fn apply_command(
         SeekRelative { delta_ms } => {
             let target = (position_ms as i64 + delta_ms).max(0) as u64;
             let target = target.min(duration_ms.max(1));
+            *cache_seek_target = Some(target);
             seek_abs(mpv, target);
             show(
                 mpv,
@@ -2355,7 +2371,11 @@ fn apply_command(
                 ),
             );
         }
-        SeekAbsolute { ms } => seek_abs(mpv, ms.min(duration_ms.max(1))),
+        SeekAbsolute { ms } => {
+            let target = ms.min(duration_ms.max(1));
+            *cache_seek_target = Some(target);
+            seek_abs(mpv, target);
+        }
         SetVolume { percent } => {
             ctl.volume = percent.clamp(0, 100);
             let _ = mpv.set_prop("volume", &ctl.volume.to_string());
@@ -2382,7 +2402,11 @@ fn apply_command(
         Next => return Action::Next,
         Previous => return Action::Previous,
         First => seek_abs(mpv, 0),
-        Last => seek_abs(mpv, duration_ms.saturating_sub(1)),
+        Last => {
+            let target = duration_ms.saturating_sub(1);
+            *cache_seek_target = Some(target);
+            seek_abs(mpv, target);
+        }
         ToggleFullscreen => window.toggle_fullscreen(),
         Minimize => window.minimize(),
         Maximize => window.maximize(),

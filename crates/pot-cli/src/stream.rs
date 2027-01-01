@@ -709,6 +709,9 @@ struct CacheInner {
     cancel: std::sync::atomic::AtomicBool,
     save_requested: std::sync::atomic::AtomicBool,
     save_completed: std::sync::atomic::AtomicBool,
+    /// Playback left this stream while a Save was still pending: the
+    /// download keeps running and the save thread removes the cache file.
+    released: std::sync::atomic::AtomicBool,
     child_pid: std::sync::Mutex<Option<u32>>,
 }
 
@@ -792,21 +795,25 @@ impl CacheStream {
     /// save thread deletes it after copying.
     pub fn cancel_and_cleanup(&self) {
         use std::sync::atomic::Ordering;
+        if self.inner.save_requested.load(Ordering::Relaxed)
+            && !self.inner.save_completed.load(Ordering::Relaxed)
+        {
+            // Killing the download here would make the pending Save fail.
+            self.inner.released.store(true, Ordering::Relaxed);
+            forget_cache_stream(&self.snapshot().url);
+            return;
+        }
         self.inner.cancel.store(true, Ordering::Relaxed);
         if let Ok(pid) = self.inner.child_pid.lock() {
             if let Some(pid) = *pid {
                 let _ = Command::new("kill").arg(pid.to_string()).status();
             }
         }
-        if !self.inner.save_requested.load(Ordering::Relaxed)
-            || self.inner.save_completed.load(Ordering::Relaxed)
-        {
-            if let Some(file) = self.snapshot().cache_file {
-                // Give ffmpeg a beat to die so the unlink is clean.
-                std::thread::sleep(std::time::Duration::from_millis(60));
-                if std::fs::remove_file(&file).is_ok() {
-                    stream_log(&format!("pot: removed stream cache {file}"));
-                }
+        if let Some(file) = self.snapshot().cache_file {
+            // Give ffmpeg a beat to die so the unlink is clean.
+            std::thread::sleep(std::time::Duration::from_millis(60));
+            if std::fs::remove_file(&file).is_ok() {
+                stream_log(&format!("pot: removed stream cache {file}"));
             }
         }
         forget_cache_stream(&self.snapshot().url);
@@ -859,6 +866,9 @@ impl CacheStream {
             };
             if let Some(err) = &st.error {
                 out.error = Some(format!("stream download failed: {err}"));
+                if cache.inner.released.load(Ordering::Relaxed) {
+                    let _ = std::fs::remove_file(&src);
+                }
                 return;
             }
             let _ = std::fs::create_dir_all(&dir);
@@ -870,7 +880,7 @@ impl CacheStream {
                 dest = dir.join(format!("{stem} ({n}).mkv"));
                 n += 1;
             }
-            match std::fs::copy(&src, &dest) {
+            match copy_atomically(&src, &dest) {
                 Ok(bytes) => {
                     out.percent = Some(100.0);
                     out.file = Some(dest.display().to_string());
@@ -879,7 +889,10 @@ impl CacheStream {
                         dest.display()
                     ));
                 }
-                Err(e) => out.error = Some(format!("save copy failed: {e}")),
+                Err(e) => {
+                    let _ = std::fs::remove_file(dest.with_extension("mkv.part"));
+                    out.error = Some(format!("save copy failed: {e}"));
+                }
             }
             drop(out);
             cache
@@ -887,7 +900,9 @@ impl CacheStream {
                 .save_completed
                 .store(true, std::sync::atomic::Ordering::Relaxed);
             // Playback already moved on: the cache file can go now.
-            if cache.inner.cancel.load(Ordering::Relaxed) {
+            if cache.inner.released.load(Ordering::Relaxed)
+                || cache.inner.cancel.load(Ordering::Relaxed)
+            {
                 let _ = std::fs::remove_file(&src);
             }
         });
@@ -941,6 +956,7 @@ pub fn start_cache_stream(url: &str, quality: &str) -> CacheStream {
             cancel: std::sync::atomic::AtomicBool::new(false),
             save_requested: std::sync::atomic::AtomicBool::new(false),
             save_completed: std::sync::atomic::AtomicBool::new(false),
+            released: std::sync::atomic::AtomicBool::new(false),
             child_pid: std::sync::Mutex::new(None),
         }),
     };
@@ -951,6 +967,28 @@ pub fn start_cache_stream(url: &str, quality: &str) -> CacheStream {
     let quality = quality.to_string();
     std::thread::spawn(move || cache_worker(&worker, &url, &quality));
     stream
+}
+
+/// ffmpeg can exit 0 when the connection drops mid-download, leaving a
+/// truncated file. Only call it complete when the downloaded media
+/// duration reaches the resolved video duration (small tolerance for
+/// container rounding); unknown durations cannot be judged.
+fn download_looks_complete(media_secs: Option<f64>, duration_secs: Option<f64>) -> bool {
+    match (media_secs, duration_secs) {
+        (Some(media), Some(duration)) if duration > 0.0 => {
+            media + (duration * 0.02).max(5.0) >= duration
+        }
+        _ => true,
+    }
+}
+
+/// Copy via a `.part` sibling then rename, so closing the app mid-Save
+/// never leaves a partial file that looks like a finished .mkv.
+fn copy_atomically(src: &str, dest: &std::path::Path) -> std::io::Result<u64> {
+    let part = dest.with_extension("mkv.part");
+    let bytes = std::fs::copy(src, &part)?;
+    std::fs::rename(&part, dest)?;
+    Ok(bytes)
 }
 
 fn cache_worker(stream: &CacheStream, url: &str, quality: &str) {
@@ -1195,6 +1233,20 @@ fn cache_worker(stream: &CacheStream, url: &str, quality: &str) {
     }
     match status {
         Ok(s) if s.success() => {
+            let (media_secs, duration_secs) = {
+                let st = stream.inner.state.lock().unwrap();
+                (st.media_secs, st.duration_secs)
+            };
+            if !download_looks_complete(media_secs, duration_secs) {
+                let msg = format!(
+                    "download ended early ({:.0}s of {:.0}s); connection dropped?",
+                    media_secs.unwrap_or(0.0),
+                    duration_secs.unwrap_or(0.0)
+                );
+                stream_log(&format!("pot: cache {msg}; direct streaming fallback"));
+                fail(msg);
+                return;
+            }
             // Rename the growing file to its real .mkv name. Playback
             // from the open file is unaffected on Linux.
             let renamed = std::fs::rename(&part_path, &final_path).is_ok();
@@ -1355,6 +1407,46 @@ mod tests {
             Some(f.display().to_string())
         );
         let _ = std::fs::remove_file(&f);
+    }
+
+    #[test]
+    fn pending_save_keeps_download_alive() {
+        use std::sync::atomic::Ordering;
+        let stream = CacheStream {
+            inner: std::sync::Arc::new(CacheInner {
+                state: Default::default(),
+                cancel: false.into(),
+                save_requested: true.into(),
+                save_completed: false.into(),
+                released: false.into(),
+                child_pid: std::sync::Mutex::new(None),
+            }),
+        };
+        stream.cancel_and_cleanup();
+        assert!(!stream.inner.cancel.load(Ordering::Relaxed));
+        assert!(stream.inner.released.load(Ordering::Relaxed));
+    }
+
+    #[test]
+    fn truncated_download_is_not_complete() {
+        assert!(!download_looks_complete(Some(600.0), Some(1500.0)));
+        assert!(download_looks_complete(Some(1498.0), Some(1500.0)));
+        assert!(download_looks_complete(Some(60.0), Some(62.0)));
+        assert!(download_looks_complete(None, Some(1500.0)));
+        assert!(download_looks_complete(Some(600.0), None));
+    }
+
+    #[test]
+    fn atomic_copy_leaves_no_part_file() {
+        let dir = std::env::temp_dir().join(format!("pot-atomic-{}", std::process::id()));
+        let _ = std::fs::create_dir_all(&dir);
+        let src = dir.join("src.mkv");
+        let dest = dir.join("dest.mkv");
+        std::fs::write(&src, b"hello").unwrap();
+        assert_eq!(copy_atomically(src.to_str().unwrap(), &dest).unwrap(), 5);
+        assert_eq!(std::fs::read(&dest).unwrap(), b"hello");
+        assert!(!dest.with_extension("mkv.part").exists());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
