@@ -319,6 +319,30 @@ impl Ui {
         self.playlist.browser_activate(index)
     }
 
+    pub fn playlist_extra_active(&self) -> bool {
+        self.playlist.extra_active()
+    }
+
+    pub fn playlist_extra_path(&self, index: usize) -> Option<String> {
+        self.playlist.extra_path(index)
+    }
+
+    pub fn playlist_extra_add(&mut self, paths: &[String]) {
+        self.playlist.extra_add(paths);
+    }
+
+    pub fn playlist_extra_remove_selected(&mut self) {
+        self.playlist.extra_remove_selected();
+    }
+
+    pub fn playlist_extra_sort(&mut self) {
+        self.playlist.extra_sort();
+    }
+
+    pub fn playlist_extra_move_selected(&mut self, delta: i32) {
+        self.playlist.extra_move_selected(delta);
+    }
+
     pub fn playlist_hit(
         &mut self,
         x: f64,

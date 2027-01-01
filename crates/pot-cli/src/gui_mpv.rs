@@ -1903,18 +1903,39 @@ fn play_track(
                                     action = Action::Play(i);
                                 }
                             }
+                            PlaylistHit::ExtraItem(i) => {
+                                let now = Instant::now();
+                                let double = last_list_click.map_or(false, |(t, h)| {
+                                    h == PlaylistHit::ExtraItem(i)
+                                        && now.duration_since(t) < Duration::from_millis(450)
+                                });
+                                last_list_click = Some((now, PlaylistHit::ExtraItem(i)));
+                                if double {
+                                    if let Some(path) = ui.playlist_extra_path(i) {
+                                        action = Action::OpenFiles(vec![path]);
+                                    }
+                                }
+                            }
                             PlaylistHit::Add => {
-                                for file in pick_files() {
-                                    if std::path::Path::new(&file).is_file() {
+                                let picked: Vec<String> = pick_files()
+                                    .into_iter()
+                                    .filter(|f| std::path::Path::new(f).is_file())
+                                    .collect();
+                                if ui.playlist_extra_active() {
+                                    ui.playlist_extra_add(&picked);
+                                } else {
+                                    for file in picked {
                                         files.push(file.clone());
                                         originals.push(file);
                                     }
+                                    ui.set_playlist(originals, *index);
+                                    show(mpv, &format!("Playlist: {} items", files.len()));
                                 }
-                                ui.set_playlist(originals, *index);
-                                show(mpv, &format!("Playlist: {} items", files.len()));
                             }
                             PlaylistHit::RemoveCurrent => {
-                                if files.len() <= 1 {
+                                if ui.playlist_extra_active() {
+                                    ui.playlist_extra_remove_selected();
+                                } else if files.len() <= 1 {
                                     action = Action::Quit;
                                 } else {
                                     files.remove(*index);
@@ -1926,7 +1947,9 @@ fn play_track(
                                 }
                             }
                             PlaylistHit::MoveCurrentUp => {
-                                if *index > 0 {
+                                if ui.playlist_extra_active() {
+                                    ui.playlist_extra_move_selected(-1);
+                                } else if *index > 0 {
                                     files.swap(*index, *index - 1);
                                     originals.swap(*index, *index - 1);
                                     *index -= 1;
@@ -1934,7 +1957,9 @@ fn play_track(
                                 }
                             }
                             PlaylistHit::MoveCurrentDown => {
-                                if *index + 1 < files.len() {
+                                if ui.playlist_extra_active() {
+                                    ui.playlist_extra_move_selected(1);
+                                } else if *index + 1 < files.len() {
                                     files.swap(*index, *index + 1);
                                     originals.swap(*index, *index + 1);
                                     *index += 1;
@@ -1942,6 +1967,9 @@ fn play_track(
                                 }
                             }
                             PlaylistHit::Sort => {
+                                if ui.playlist_extra_active() {
+                                    ui.playlist_extra_sort();
+                                } else {
                                 let current_path = originals.get(*index).cloned();
                                 let mut pairs: Vec<(String, String)> = files
                                     .iter()
@@ -1962,6 +1990,7 @@ fn play_track(
                                 }
                                 ui.set_playlist(originals, *index);
                                 show(mpv, "Playlist sorted");
+                                }
                             }
                             PlaylistHit::BrowserItem(i) => {
                                 // Folders navigate on single click (original);

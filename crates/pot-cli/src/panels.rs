@@ -37,6 +37,8 @@ pub enum PlaylistHit {
     Close,
     /// Playlist row: play it.
     Item(usize),
+    /// Extra-tab playlist row: play that path.
+    ExtraItem(usize),
     /// Browser row: folder navigates, media file plays.
     BrowserItem(usize),
     /// Append files picked in the Open dialog.
@@ -80,9 +82,10 @@ enum EntryKind {
 pub struct Playlist {
     open: bool,
     tab: PanelTab,
-    /// Extra user playlist tabs created with `+` (labels only for now;
-    /// the Default tab owns the live playlist).
+    /// Extra user playlist tabs created with `+`; each owns its
+    /// own item list (seeded from the live playlist at creation).
     extra_tabs: Vec<String>,
+    extra_items: Vec<Vec<String>>,
     active_extra: Option<usize>,
     items: Vec<String>,
     paths: Vec<String>,
@@ -108,6 +111,7 @@ impl Default for Playlist {
             open: false,
             tab: PanelTab::Playlist,
             extra_tabs: Vec::new(),
+            extra_items: Vec::new(),
             active_extra: None,
             items: Vec::new(),
             paths: Vec::new(),
@@ -220,12 +224,69 @@ impl Playlist {
 
     /// Playlist indices surviving the search filter, in order.
     fn visible_items(&self) -> Vec<usize> {
-        if self.active_extra.is_some() {
-            return Vec::new();
+        if let Some(tab) = self.active_extra {
+            let items = self.extra_items.get(tab).cloned().unwrap_or_default();
+            return (0..items.len())
+                .filter(|&i| self.matches(&crate::stream::display_name(&items[i])))
+                .collect();
         }
         (0..self.items.len())
             .filter(|&i| self.matches(&self.items[i]))
             .collect()
+    }
+
+    pub fn extra_active(&self) -> bool {
+        self.active_extra.is_some()
+    }
+
+    pub fn extra_path(&self, index: usize) -> Option<String> {
+        self.extra_items
+            .get(self.active_extra?)?
+            .get(index)
+            .cloned()
+    }
+
+    pub fn extra_add(&mut self, paths: &[String]) {
+        if let Some(tab) = self.active_extra {
+            if let Some(items) = self.extra_items.get_mut(tab) {
+                items.extend(paths.iter().cloned());
+            }
+        }
+    }
+
+    pub fn extra_remove_selected(&mut self) {
+        if let (Some(tab), Some(sel)) = (self.active_extra, self.selected) {
+            if let Some(items) = self.extra_items.get_mut(tab) {
+                if sel < items.len() {
+                    items.remove(sel);
+                }
+            }
+            self.selected = None;
+        }
+    }
+
+    pub fn extra_sort(&mut self) {
+        if let Some(tab) = self.active_extra {
+            if let Some(items) = self.extra_items.get_mut(tab) {
+                items.sort_by(|a, b| {
+                    crate::stream::display_name(a)
+                        .to_lowercase()
+                        .cmp(&crate::stream::display_name(b).to_lowercase())
+                });
+            }
+        }
+    }
+
+    pub fn extra_move_selected(&mut self, delta: i32) {
+        if let (Some(tab), Some(sel)) = (self.active_extra, self.selected) {
+            let target = sel as i32 + delta;
+            if let Some(items) = self.extra_items.get_mut(tab) {
+                if target >= 0 && (target as usize) < items.len() && sel < items.len() {
+                    items.swap(sel, target as usize);
+                    self.selected = Some(target as usize);
+                }
+            }
+        }
     }
 
     // -- browser --------------------------------------------------------
@@ -619,6 +680,7 @@ impl Playlist {
                         2 => {
                             let n = self.extra_tabs.len() + 2;
                             self.extra_tabs.push(format!("Playlist {n}"));
+                            self.extra_items.push(self.paths.clone());
                             self.active_extra = Some(self.extra_tabs.len() - 1);
                             self.tab = PanelTab::Playlist;
                         }
@@ -660,7 +722,11 @@ impl Playlist {
                 match visible.get(index) {
                     Some(&i) => {
                         self.selected = Some(i);
-                        Some(PlaylistHit::Item(i))
+                        if self.active_extra.is_some() {
+                            Some(PlaylistHit::ExtraItem(i))
+                        } else {
+                            Some(PlaylistHit::Item(i))
+                        }
                     }
                     None => Some(PlaylistHit::Consumed),
                 }
@@ -850,15 +916,33 @@ impl Playlist {
         match self.tab {
             PanelTab::Playlist => {
                 for (n, i) in self.visible_items().into_iter().enumerate() {
-                    list.push((
-                        n + 1,
-                        EntryKind::File,
-                        self.items[i].clone(),
-                        self.paths.get(i).cloned().unwrap_or_default(),
-                        i == self.current,
-                        self.watched.get(i).copied().flatten(),
-                        self.selected == Some(i),
-                    ));
+                    if let Some(tab) = self.active_extra {
+                        let path = self
+                            .extra_items
+                            .get(tab)
+                            .and_then(|items| items.get(i))
+                            .cloned()
+                            .unwrap_or_default();
+                        list.push((
+                            n + 1,
+                            EntryKind::File,
+                            crate::stream::display_name(&path),
+                            path,
+                            false,
+                            None,
+                            self.selected == Some(i),
+                        ));
+                    } else {
+                        list.push((
+                            n + 1,
+                            EntryKind::File,
+                            self.items[i].clone(),
+                            self.paths.get(i).cloned().unwrap_or_default(),
+                            i == self.current,
+                            self.watched.get(i).copied().flatten(),
+                            self.selected == Some(i),
+                        ));
+                    }
                 }
             }
             PanelTab::Browser => {
