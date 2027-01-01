@@ -828,6 +828,15 @@ fn play_track(
         files.len()
     ));
     let mut display_title = crate::stream::display_name(display);
+    if !first_track {
+        // Unload the previous track before resolving/buffering this
+        // one. With keep-open, mpv otherwise still reports the old
+        // file's time-pos/duration/eof-reached while a new stream
+        // buffers, so the new video appeared to start at the old
+        // position (and could hang or save that position as its own).
+        let _ = mpv.command(&["stop"]);
+        let _ = mpv.drain_events();
+    }
     let is_url = crate::stream::is_url(path);
     let mut probed = false;
     // Codec-box values, merged from probe + live mpv properties; a field
@@ -856,20 +865,18 @@ fn play_track(
             probed = true;
         }
     }
-    let start_ms = if first_track && opts.start_ms > 0 {
-        Some(opts.start_ms)
-    } else if !is_url && opts.resume {
+    let resume_ms = if !is_url && opts.resume {
         db.and_then(|db| db.resume_for(path).ok().flatten())
-            .filter(|ms| *ms > 3_000)
     } else {
         None
-    }
-    .and_then(|ms| match probed_duration_ms {
-        // Resume at/after the end would EOF instantly; start over.
-        Some(dur) if dur > 0 && ms + 1_000 >= dur => None,
-        Some(dur) if dur > 0 => Some(ms.min(dur - 1_000)),
-        _ => Some(ms),
-    });
+    };
+    let start_ms = decide_start_ms(
+        first_track,
+        opts.start_ms,
+        is_url,
+        resume_ms,
+        probed_duration_ms,
+    );
     // Drop stale events from the previous file so its EndFile cannot be
     // mistaken for this file failing.
     // Whole-file buffering for streams (PotPlayer-style): read ahead to
@@ -921,7 +928,7 @@ fn play_track(
                 let start_opt = format!("start={:.3}", ms as f64 / 1000.0);
                 mpv.command(&["loadfile", path, "replace", &start_opt])
             }
-            None => mpv.command(&["loadfile", path, "replace"]),
+            None => mpv.command(&["loadfile", path, "replace", "start=0"]),
         };
         if let Err(e) = load_result {
             return Ok(Action::Failed(e));
@@ -1057,7 +1064,7 @@ fn play_track(
                             let start_opt = format!("start={:.3}", ms as f64 / 1000.0);
                             mpv.command(&["loadfile", &file, "replace", &start_opt])
                         }
-                        None => mpv.command(&["loadfile", &file, "replace"]),
+                        None => mpv.command(&["loadfile", &file, "replace", "start=0"]),
                     };
                     match load_result {
                         Ok(()) => {
@@ -1072,7 +1079,7 @@ fn play_track(
                             fell_back_to_direct = true;
                             load_issued = true;
                             track_started = Instant::now();
-                            let _ = mpv.command(&["loadfile", path, "replace"]);
+                            let _ = mpv.command(&["loadfile", path, "replace", "start=0"]);
                         }
                     }
                 } else if track_started.elapsed() > Duration::from_secs(90) {
@@ -1080,7 +1087,7 @@ fn play_track(
                     fell_back_to_direct = true;
                     load_issued = true;
                     track_started = Instant::now();
-                    let _ = mpv.command(&["loadfile", path, "replace"]);
+                    let _ = mpv.command(&["loadfile", path, "replace", "start=0"]);
                 } else if let Some(reason) = cache.failed() {
                     pot_log(&format!(
                         "pot: cache buffering unavailable ({reason}); direct streaming"
@@ -1093,7 +1100,7 @@ fn play_track(
                             let start_opt = format!("start={:.3}", ms as f64 / 1000.0);
                             mpv.command(&["loadfile", path, "replace", &start_opt])
                         }
-                        None => mpv.command(&["loadfile", path, "replace"]),
+                        None => mpv.command(&["loadfile", path, "replace", "start=0"]),
                     };
                     if let Err(e) = load_result {
                         action = Action::Failed(e);
@@ -1460,8 +1467,11 @@ fn play_track(
             }
         }
 
-        // Engine state: libmpv is the authority for position and duration.
-        if let Some(d) = mpv.get_double("duration") {
+        // Engine state: libmpv is the authority for position and
+        // duration, but only once THIS track has loaded; before that
+        // mpv may still describe the previous file.
+        if loaded {
+            if let Some(d) = mpv.get_double("duration") {
             if d > 0.0 {
                 duration_ms = (d * 1000.0).round() as u64;
             }
@@ -1481,8 +1491,9 @@ fn play_track(
                 auto_resized = true;
             }
         }
-        if let Some(p) = mpv.get_double("time-pos") {
-            position_ms = (p.max(0.0) * 1000.0).round() as u64;
+            if let Some(p) = mpv.get_double("time-pos") {
+                position_ms = (p.max(0.0) * 1000.0).round() as u64;
+            }
         }
         if let Some(target) = cache_seek_target {
             if position_ms + 1_500 >= target {
@@ -1490,7 +1501,7 @@ fn play_track(
             }
         }
         if let Some(ms) = pending_seek.take() {
-            if duration_ms > 0 {
+            if loaded && duration_ms > 0 {
                 seek_abs(mpv, ms.min(duration_ms.saturating_sub(1)));
                 position_ms = ms;
             } else {
@@ -1543,7 +1554,7 @@ fn play_track(
                 meta_set = true;
             }
         }
-        if mpv.get_flag("eof-reached").unwrap_or(false) {
+        if loaded && mpv.get_flag("eof-reached").unwrap_or(false) {
             let cache_incomplete = cache_stream
                 .as_ref()
                 .map(|c| using_cache_file && !c.is_finished_ok() && c.failed().is_none())
@@ -2097,7 +2108,7 @@ fn play_track(
             break;
         }
 
-        if duration_ms > 0 && last_save.elapsed() >= Duration::from_secs(5) {
+        if loaded && duration_ms > 0 && last_save.elapsed() >= Duration::from_secs(5) {
             save_position(db, path, position_ms, duration_ms);
             last_save = Instant::now();
         }
@@ -2161,7 +2172,9 @@ fn play_track(
         std::thread::sleep(Duration::from_millis(4));
     }
 
-    save_position(db, path, position_ms, duration_ms);
+    if loaded {
+        save_position(db, path, position_ms, duration_ms);
+    }
     if let Some(db) = db {
         let _ = db.add_watch_seconds(track_started.elapsed().as_secs());
     }
@@ -3536,3 +3549,62 @@ pub(crate) fn resize_edge(x: f64, y: f64, width: usize, height: usize) -> Option
     }
 }
 
+
+/// Where a track starts. Resume applies only to the same local file;
+/// a new stream always starts at 0, never at the previous video's
+/// position. An explicit --start applies to the first track only.
+fn decide_start_ms(
+    first_track: bool,
+    opts_start_ms: u64,
+    is_url: bool,
+    resume_ms: Option<u64>,
+    probed_duration_ms: Option<u64>,
+) -> Option<u64> {
+    let start = if first_track && opts_start_ms > 0 {
+        Some(opts_start_ms)
+    } else if !is_url {
+        resume_ms.filter(|ms| *ms > 3_000)
+    } else {
+        None
+    };
+    start.and_then(|ms| match probed_duration_ms {
+        // Resume at/after the end would EOF instantly; start over.
+        Some(dur) if dur > 0 && ms + 1_000 >= dur => None,
+        Some(dur) if dur > 0 => Some(ms.min(dur - 1_000)),
+        _ => Some(ms),
+    })
+}
+
+#[cfg(test)]
+mod start_tests {
+    use super::decide_start_ms;
+
+    #[test]
+    fn new_stream_starts_at_zero() {
+        // Even with a saved position floating around, a stream (a
+        // different video) never inherits it.
+        assert_eq!(decide_start_ms(false, 0, true, Some(600_000), None), None);
+        assert_eq!(decide_start_ms(true, 0, true, Some(600_000), None), None);
+    }
+
+    #[test]
+    fn same_local_file_resumes() {
+        assert_eq!(
+            decide_start_ms(false, 0, false, Some(600_000), Some(3_600_000)),
+            Some(600_000)
+        );
+        // Near the end: start over instead of instant EOF.
+        assert_eq!(
+            decide_start_ms(false, 0, false, Some(3_599_500), Some(3_600_000)),
+            None
+        );
+        // Tiny positions are not worth resuming.
+        assert_eq!(decide_start_ms(false, 0, false, Some(1_000), None), None);
+    }
+
+    #[test]
+    fn explicit_start_first_track_only() {
+        assert_eq!(decide_start_ms(true, 42_000, true, None, None), Some(42_000));
+        assert_eq!(decide_start_ms(false, 42_000, false, None, None), None);
+    }
+}
