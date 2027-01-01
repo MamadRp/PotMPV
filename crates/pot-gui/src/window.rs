@@ -552,6 +552,15 @@ fn run_window_thread(
     // The player runs its decode loop on the main thread; the window gets
     // its own thread. winit requires opting in to off-main-thread loops.
     builder.with_any_thread(true);
+    // The video surface and overlays are X11 child windows and libmpv
+    // embeds via `wid`, so on a Wayland session we must run under
+    // XWayland. Without this winit opens a native Wayland window,
+    // xlib_window() is None and playback silently degrades to the
+    // legacy pipeline. Only force X11 when a DISPLAY exists.
+    #[cfg(target_os = "linux")]
+    if std::env::var_os("DISPLAY").is_some() {
+        builder.with_x11();
+    }
     let event_loop = builder.build();
     if let Ok(mut proxy) = shared.proxy.lock() {
         *proxy = Some(event_loop.create_proxy());
