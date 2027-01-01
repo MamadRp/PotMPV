@@ -105,6 +105,7 @@ pub(crate) struct Controls {
     pub(crate) deinterlace: bool,
     pub(crate) sub_color: String,
     pub(crate) sub_font_size: u32,
+    pub(crate) sub_font_family: String,
     pub(crate) sub_border_size: f32,
     pub(crate) sub_border_color: String,
     pub(crate) sub_border_style: String,
@@ -242,6 +243,7 @@ pub fn run(a: &Args) -> Result<(), String> {
         deinterlace: opts.deinterlace,
         sub_color: cfg.subtitle.color.clone(),
         sub_font_size: cfg.subtitle.font_size,
+        sub_font_family: cfg.subtitle.font_family.clone(),
         sub_border_size: cfg.subtitle.border_size,
         sub_border_color: cfg.subtitle.border_color.clone(),
         sub_border_style: cfg.subtitle.border_style.clone(),
@@ -429,6 +431,7 @@ fn save_config(cfg: &mut pot_core::config::PlayerConfig, ctl: &Controls, path: &
     cfg.deinterlace = ctl.deinterlace;
     cfg.subtitle.color = ctl.sub_color.clone();
     cfg.subtitle.font_size = ctl.sub_font_size;
+    cfg.subtitle.font_family = ctl.sub_font_family.clone();
     cfg.subtitle.border_size = ctl.sub_border_size;
     cfg.subtitle.border_color = ctl.sub_border_color.clone();
     cfg.subtitle.border_style = ctl.sub_border_style.clone();

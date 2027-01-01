@@ -3509,6 +3509,9 @@ fn next_in<'a>(list: &[&'a str], current: &str) -> &'a str {
 fn apply_sub_style(mpv: &mut Mpv, ctl: &Controls) {
     let _ = mpv.set_prop("sub-color", &ctl.sub_color);
     let _ = mpv.set_prop("sub-font-size", &ctl.sub_font_size.to_string());
+    if !ctl.sub_font_family.trim().is_empty() {
+        let _ = mpv.set_prop("sub-font", ctl.sub_font_family.trim());
+    }
     let _ = mpv.set_prop("sub-border-size", &format!("{:.1}", ctl.sub_border_size));
     let _ = mpv.set_prop("sub-border-color", &ctl.sub_border_color);
     let _ = mpv.set_prop("sub-border-style", &ctl.sub_border_style);
