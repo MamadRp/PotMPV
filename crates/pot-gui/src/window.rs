@@ -806,6 +806,10 @@ fn run_window_thread(
                             | VirtualKeyCode::Tab
                             | VirtualKeyCode::Back
                             | VirtualKeyCode::Delete
+                            | VirtualKeyCode::F3
+                            | VirtualKeyCode::F4
+                            | VirtualKeyCode::F5
+                            | VirtualKeyCode::F6
                             | VirtualKeyCode::F11
                     ) {
                         if let Some(key) = map_key(key) {
@@ -1296,6 +1300,10 @@ fn map_key(key: VirtualKeyCode) -> Option<Key> {
         VirtualKeyCode::Back => Key::Backspace,
         VirtualKeyCode::Delete => Key::Delete,
         VirtualKeyCode::F => Key::F,
+        VirtualKeyCode::F3 => Key::F3,
+        VirtualKeyCode::F4 => Key::F4,
+        VirtualKeyCode::F5 => Key::F5,
+        VirtualKeyCode::F6 => Key::F6,
         VirtualKeyCode::F11 => Key::F11,
         VirtualKeyCode::Minus => Key::Char('-'),
         VirtualKeyCode::Equals => Key::Char('+'),

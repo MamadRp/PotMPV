@@ -1721,7 +1721,22 @@ fn play_track(
                 continue;
             }
             if let Some(cmd) = key_to_command(key) {
-                commands.push(cmd);
+                if cmd == Command::ShowSettings {
+                    // F5 Preferences: open the menu straight at Settings.
+                    menu.open_at(
+                        win_w as f64 / 2.0,
+                        win_h as f64 / 3.0,
+                        win_w as u32,
+                        win_h as u32,
+                        ui.menu_scale(),
+                        menu_state(mpv, window, ui, ctl, db, path, paused, &mut recent_paths),
+                    );
+                    menu.navigate(MenuAction::ShowSettings);
+                    sync_menu(&menu, overlay);
+                    dirty = true;
+                } else {
+                    commands.push(cmd);
+                }
             }
         }
         for ev in window.drain_mouse() {
@@ -2673,6 +2688,8 @@ fn apply_command(
             mpv,
             "Open a URL from the command line: pot play --gui <URL>",
         ),
+        // Intercepted at the key handler, which owns the menu.
+        ShowSettings => return Action::None,
         Exit => return Action::Quit,
         Unknown(name) => show(mpv, &format!("{name}: not available in this build")),
     }

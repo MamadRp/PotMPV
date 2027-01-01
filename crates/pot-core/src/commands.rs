@@ -87,6 +87,8 @@ pub enum Command {
     CycleRotate,
     ToggleDeinterlace,
     TogglePlaylist,
+    /// Open Preferences/Settings (F5, as labelled in the menu).
+    ShowSettings,
     /// Pick an external subtitle file and load it.
     LoadSubtitle,
     Screenshot,
@@ -132,6 +134,7 @@ impl Command {
             "ID_PLAYLIST_WINDOW" | "CMD_ATTACH_WINDOW_OPEN" | "CMD_ATTACH_WINDOW_CLOSE" => {
                 TogglePlaylist
             }
+            "ID_PREFERENCES" => ShowSettings,
             "ID_APP_EXIT" => Exit,
             other => Unknown(other.to_string()),
         }
@@ -180,6 +183,7 @@ impl Command {
             CycleRotate => "ID_ROTATE",
             ToggleDeinterlace => "ID_DEINTERLACE",
             TogglePlaylist => "ID_PLAYLIST_WINDOW",
+            ShowSettings => "ID_PREFERENCES",
             Screenshot => "ID_SCREENSHOT",
             Exit => "ID_APP_EXIT",
             Unknown(n) => n,

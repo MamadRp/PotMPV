@@ -24,6 +24,10 @@ pub enum Key {
     Backspace,
     Delete,
     F,
+    F3,
+    F4,
+    F5,
+    F6,
     F11,
     S,
     B,
@@ -110,6 +114,11 @@ pub fn key_to_command(key: Key) -> Option<Command> {
         Key::Char('4') => Some(WindowSize { percent: 200 }),
         Key::Char('5') | Key::Char('0') => Some(WindowSize { percent: 0 }),
         Key::Tab => Some(TogglePlaylist),
+        // Menu-labelled function keys (were printed but dead).
+        Key::F3 => Some(Open),
+        Key::F4 => Some(Stop),
+        Key::F5 => Some(ShowSettings),
+        Key::F6 => Some(TogglePlaylist),
         // Original sync keys: ,/. subtitle sync, Shift+,/. (< >) audio
         // sync, / resets subtitle sync, Shift+/ (?) resets audio sync.
         Key::Char(',') => Some(SubDelayStep { delta_ms: -100 }),
@@ -156,6 +165,10 @@ pub fn key_name(key: Key) -> &'static str {
         Key::Backspace => "Backspace",
         Key::Delete => "Delete",
         Key::F => "F",
+        Key::F3 => "F3",
+        Key::F4 => "F4",
+        Key::F5 => "F5",
+        Key::F6 => "F6",
         Key::F11 => "F11",
         Key::S => "S",
         Key::B => "B",

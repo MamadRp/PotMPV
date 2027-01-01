@@ -363,6 +363,7 @@ impl PlayerEngine {
             | CycleRotate
             | ToggleDeinterlace
             | TogglePlaylist
+            | ShowSettings
             | LoadSubtitle
             | Screenshot
             | Exit
