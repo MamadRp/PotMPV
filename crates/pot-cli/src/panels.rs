@@ -286,11 +286,20 @@ impl Playlist {
                         }
                     }
                 }
-                out.push(BrowserEntry {
-                    name: "Network".to_string(),
-                    path: PathBuf::from("/"),
-                    kind: EntryKind::Network,
-                });
+                // Network shares mounted by GVFS (SMB/NFS/WebDAV from
+                // the file manager). Only show the row when the GVFS
+                // mount dir exists; it navigates like a folder.
+                let uid = std::env::var("XDG_RUNTIME_DIR")
+                    .map(PathBuf::from)
+                    .unwrap_or_else(|_| PathBuf::from("/run/user/1000"));
+                let gvfs = uid.join("gvfs");
+                if gvfs.is_dir() {
+                    out.push(BrowserEntry {
+                        name: "Network".to_string(),
+                        path: gvfs,
+                        kind: EntryKind::Network,
+                    });
+                }
             }
             Some(dir) => {
                 if let Some(parent) = dir.parent() {
@@ -339,7 +348,6 @@ impl Playlist {
         let entries = self.browser_entries();
         let entry = entries.get(index)?;
         match entry.kind {
-            EntryKind::Network => None,
             EntryKind::File => Some(entry.path.to_string_lossy().into_owned()),
             _ => {
                 // The root ".." of This PC goes back to the drive list.
