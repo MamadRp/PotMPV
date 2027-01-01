@@ -57,6 +57,12 @@ pub enum MenuAction {
     ShowAlbum,
     ShowPlayback,
     ShowVideo,
+    ShowFilters,
+    /// (kind 0=brightness 1=contrast 2=saturation 3=gamma 4=hue, delta)
+    AdjustFilter(u8, i32),
+    ResetFilters,
+    ShowAbout,
+    ShowInfo,
     ShowMisc,
     Back,
     SelectAudio(i64),
@@ -132,6 +138,8 @@ pub struct MenuState {
     pub sub_shadow_offset: f32,
     pub sub_back_color: String,
     pub audio_normalize: bool,
+    /// brightness/contrast/saturation/gamma/hue, -100..=100
+    pub filters: [i32; 5],
     pub auto_resize_window: bool,
     pub paste_to_play: bool,
     pub audio_tracks: Vec<MenuChoice>,
@@ -512,6 +520,8 @@ impl Menu {
             MenuAction::ShowTools => with_back(vec![
                 entry("Screenshot".into(), MenuAction::Screenshot, false),
                 entry("Bookmarks  ›".into(), MenuAction::ShowBookmarks, false),
+                entry("Media Info".into(), MenuAction::ShowInfo, true),
+                entry("About PotMPV".into(), MenuAction::ShowAbout, false),
                 entry("Settings  ›".into(), MenuAction::ShowSettings, true),
             ]),
             MenuAction::ShowAlbum => with_back(vec![
@@ -580,9 +590,28 @@ impl Menu {
                     MenuAction::ToggleAutoResize,
                     false,
                 ),
+                entry("Filters  ›".into(), MenuAction::ShowFilters, true),
                 entry_sc("Fullscreen", MenuAction::Fullscreen, true, "Enter"),
                 entry("Screenshot".into(), MenuAction::Screenshot, false),
             ]),
+            MenuAction::ShowFilters => {
+                let names = ["Brightness", "Contrast", "Saturation", "Gamma", "Hue"];
+                let mut rows = Vec::new();
+                for (i, name) in names.iter().enumerate() {
+                    rows.push(entry(
+                        format!("{name}: {}  (+)", self.state.filters[i]),
+                        MenuAction::AdjustFilter(i as u8, 5),
+                        i == 0,
+                    ));
+                    rows.push(entry(
+                        format!("{name}: {}  (-)", self.state.filters[i]),
+                        MenuAction::AdjustFilter(i as u8, -5),
+                        false,
+                    ));
+                }
+                rows.push(entry("Reset Filters".into(), MenuAction::ResetFilters, true));
+                with_back(rows)
+            }
             MenuAction::ShowMisc => with_back(build_settings(&self.state)),
             _ => return false,
         };

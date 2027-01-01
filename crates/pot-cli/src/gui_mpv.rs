@@ -2880,6 +2880,7 @@ fn menu_state(
         sub_shadow_offset: ctl.sub_shadow_offset,
         sub_back_color: ctl.sub_back_color.clone(),
         audio_normalize: ctl.audio_normalize,
+        filters: ctl.filters,
         auto_resize_window: ctl.auto_resize_window,
         paste_to_play: ctl.paste_to_play,
         audio_tracks: track_choices(mpv, "audio"),
@@ -3303,10 +3304,47 @@ fn apply_menu_action(
             Action::None
         }
         Exit => Action::Quit,
+        AdjustFilter(kind, delta) => {
+            const NAMES: [&str; 5] = ["brightness", "contrast", "saturation", "gamma", "hue"];
+            let i = (kind as usize).min(4);
+            ctl.filters[i] = (ctl.filters[i] + delta).clamp(-100, 100);
+            let _ = mpv.set_prop(NAMES[i], &ctl.filters[i].to_string());
+            show(mpv, &format!("{}: {}", NAMES[i], ctl.filters[i]));
+            Action::None
+        }
+        ResetFilters => {
+            ctl.filters = [0; 5];
+            for name in ["brightness", "contrast", "saturation", "gamma", "hue"] {
+                let _ = mpv.set_prop(name, "0");
+            }
+            show(mpv, "Filters reset");
+            Action::None
+        }
+        ShowAbout => {
+            show(
+                mpv,
+                &format!(
+                    "PotMPV {} — mpv engine, MIT licence",
+                    env!("CARGO_PKG_VERSION")
+                ),
+            );
+            Action::None
+        }
+        ShowInfo => {
+            let codec = mpv.get_string("video-codec").unwrap_or_default();
+            let audio = mpv.get_string("audio-codec").unwrap_or_default();
+            let w = mpv.get_i64("video-params/w").unwrap_or(0);
+            let h = mpv.get_i64("video-params/h").unwrap_or(0);
+            show(
+                mpv,
+                &format!("{codec} {w}x{h} · {audio} · {}", crate::stream::display_name(path)),
+            );
+            Action::None
+        }
         // Navigation actions are handled by Menu::navigate before this.
         ShowAudio | ShowSubtitle | ShowChapters | ShowSpeed | ShowRecent | ShowBookmarks
         | ShowSettings | ShowOpen | ShowTools | ShowAlbum | ShowPlayback | ShowVideo | ShowMisc
-        | ShowSubtitleStyle | Back => Action::None,
+        | ShowFilters | ShowSubtitleStyle | Back => Action::None,
     }
 }
 
